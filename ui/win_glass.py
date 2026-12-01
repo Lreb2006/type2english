@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wintypes
+import random
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage, QPixmap
+
+user32 = ctypes.windll.user32
+dwmapi = ctypes.windll.dwmapi
+
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_TOPMOST = 0x00000008
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_NOACTIVATE = 0x0010
+HWND_TOPMOST = -1
+
+GetWindowLongPtr = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+SetWindowLongPtr = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+
+# Windows 11 DWM attributes
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_ROUND = 2  # Native GPU-antialiased 8px rounded corners + native soft drop shadow
+DWMWA_BORDER_COLOR = 34
+FROST_BORDER_COLORREF = 0x00F2EFEF  # Soft luminous white-frost rim (BGR)
+
+# SetWindowCompositionAttribute constants
+WCA_ACCENT_POLICY = 19
+ACCENT_ENABLE_BLURBEHIND = 3
+ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+
+# AABBGGRR: alpha=0x8E (~56%) white luminosity layer over DWM live 30px Gaussian blur
+WHITE_ACRYLIC_GRADIENT = 0x8EFFFFFF
+
+
+class ACCENT_POLICY(ctypes.Structure):
+    _fields_ = [
+        ("AccentState", ctypes.c_int),
+        ("AccentFlags", ctypes.c_int),
+        ("GradientColor", ctypes.c_uint32),
+        ("AnimationId", ctypes.c_int),
+    ]
+
+
+class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
+    _fields_ = [
+        ("Attribute", ctypes.c_int),
+        ("Data", ctypes.POINTER(ACCENT_POLICY)),
+        ("SizeOfData", ctypes.c_size_t),
+    ]
+
+
+def enable_white_acrylic_glass(hwnd: int, dragging: bool = False) -> None:
+    """
+    Enable true real-time Windows 11 Acrylic white matte frosted glass:
+    - Live DWM GPU 30px Gaussian blur + white luminosity layer (ACCENT_ENABLE_ACRYLICBLURBEHIND=4)
+    - Automatically switches to lightweight BLURBEHIND=3 during drag for 60fps smooth dragging
+    - Native GPU-antialiased 8px rounded corners + luminous white-frost outer border
+    """
+    if not hwnd:
+        return
+    try:
+        dark = ctypes.c_int(0)
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            ctypes.c_uint(DWMWA_USE_IMMERSIVE_DARK_MODE),
+            ctypes.byref(dark),
+            ctypes.sizeof(dark),
+        )
+    except Exception:
+        pass
+
+    try:
+        pref = ctypes.c_int(DWMWCP_ROUND)
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            ctypes.c_uint(DWMWA_WINDOW_CORNER_PREFERENCE),
+            ctypes.byref(pref),
+            ctypes.sizeof(pref),
+        )
+    except Exception:
+        pass
+
+    try:
+        border_col = ctypes.c_uint32(FROST_BORDER_COLORREF)
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            ctypes.c_uint(DWMWA_BORDER_COLOR),
+            ctypes.byref(border_col),
+            ctypes.sizeof(border_col),
+        )
+    except Exception:
+        pass
+
+    try:
+        set_comp = getattr(user32, "SetWindowCompositionAttribute", None)
+        if set_comp:
+            if dragging:
+                policy = ACCENT_POLICY(ACCENT_ENABLE_BLURBEHIND, 0, 0, 0)
+            else:
+                policy = ACCENT_POLICY(ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, WHITE_ACRYLIC_GRADIENT, 0)
+            data = WINDOWCOMPOSITIONATTRIBDATA(
+                WCA_ACCENT_POLICY, ctypes.pointer(policy), ctypes.sizeof(policy)
+            )
+            set_comp(wintypes.HWND(hwnd), ctypes.byref(data))
+    except Exception:
+        pass
+
+
+_NOISE_TILE: Optional[QPixmap] = None
+
+
+def get_frosted_noise_tile() -> QPixmap:
+    """Return a deterministic 128x128 sandblasted matte frosted-glass micro-grain tile."""
+    global _NOISE_TILE
+    if _NOISE_TILE is not None:
+        return _NOISE_TILE
+    size = 128
+    img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    rng = random.Random(20261201)
+    for y in range(size):
+        for x in range(size):
+            v = rng.randint(0, 19)
+            if v <= 3:  # ~20% fine white crystal highlights
+                img.setPixelColor(x, y, QColor(255, 255, 255, 16))
+            elif v <= 6:  # ~15% subtle matte grain pits
+                img.setPixelColor(x, y, QColor(100, 116, 139, 7))
+    _NOISE_TILE = QPixmap.fromImage(img)
+    return _NOISE_TILE
+
+
+def set_no_activate(hwnd: int, no_activate: bool = True) -> None:
+    """Keep floating window topmost without stealing keyboard focus from user's active app."""
+    if not hwnd:
+        return
+    ex_style = GetWindowLongPtr(hwnd, GWL_EXSTYLE)
+    if no_activate:
+        new_style = ex_style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+    else:
+        new_style = (ex_style & ~WS_EX_NOACTIVATE) | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+    SetWindowLongPtr(hwnd, GWL_EXSTYLE, new_style)
+    user32.SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | (SWP_NOACTIVATE if no_activate else 0),
+    )
