@@ -54,6 +54,7 @@ from core.grammar_analyzer import (
 from core.translator import inflect_replacement
 from ui.icons import get_icon, icon_sz_16
 from ui.win_glass import (
+    IS_MAC,
     enable_white_acrylic_glass,
     get_frosted_noise_tile,
     set_no_activate,
@@ -1167,6 +1168,7 @@ class FrostedTranslateCard(QWidget):
         # Active live state
         self._active_source = ""
         self._active_english = ""
+        self._translated_for_source = ""
         self._active_sentence_id = 0
         self._last_was_committed = False
         self._current_analysis: Optional[GrammarAnalysis] = None
@@ -1464,9 +1466,30 @@ class FrostedTranslateCard(QWidget):
             self.history_layout.addWidget(row)
             self._history_rows.append(row)
 
+        if not self._history_items and self._viewing_history:
+            self._exit_history_view()
+            self._set_base_status("就绪")
+            self._recompute_dynamic_height()
+        elif self._viewing_history and self.history_scroll.isVisible():
+            self._recompute_dynamic_height()
+            sb = self.history_scroll.verticalScrollBar()
+            sb.setValue(sb.maximum())
+            if self._history_rows:
+                self._select_history_row(self._history_rows[-1])
+
+    def on_history_cleared(self) -> None:
+        self.set_history([])
+        self._exit_history_view()
+        self._active_sentence_id = 0
+        self._target_id = 0
+        self._set_base_status("就绪")
+        self.show_flash_status("历史已归零 (00/00)")
+        self._recompute_dynamic_height()
+
     def set_idle_message(self, msg: str) -> None:
         self._active_english = ""
         self._active_source = ""
+        self._translated_for_source = ""
         self._current_analysis = None
         self.word_flow.set_placeholder(msg, muted=False)
         self.grammar_box.hide()
@@ -1479,6 +1502,7 @@ class FrostedTranslateCard(QWidget):
         if self._last_was_committed:
             self._active_english = ""
             self._active_source = ""
+            self._translated_for_source = ""
             self._active_sentence_id = 0
             self._last_was_committed = False
             self._current_analysis = None
@@ -1495,8 +1519,12 @@ class FrostedTranslateCard(QWidget):
     def on_live_typing(self, source_text: str) -> None:
         self._untuck_from_edge()
         self._exit_history_view()
-        if self._last_was_committed and source_text:
+        clean_src = source_text.strip()
+        if (self._last_was_committed and source_text) or (
+            clean_src and clean_src != self._translated_for_source
+        ):
             self._active_english = ""
+            self._translated_for_source = ""
             self._current_analysis = None
             self.grammar_box.hide()
             self.word_drawer.hide()
@@ -1528,6 +1556,7 @@ class FrostedTranslateCard(QWidget):
         self._untuck_from_edge()
         self._active_source = source_text
         self._active_english = english_text
+        self._translated_for_source = source_text.strip() if (english_text and english_text != "...") else ""
         self._active_sentence_id = sentence_id
         self._last_was_committed = is_committed
         self._target_source = source_text
@@ -1729,7 +1758,7 @@ class FrostedTranslateCard(QWidget):
         return None
 
     def _do_edge_tuck(self) -> None:
-        if not self._docked_edge or self._dragging or self.word_drawer.isVisible():
+        if self.get_pinned() or not self._docked_edge or self._dragging or self.word_drawer.isVisible():
             return
         if self.geometry().contains(QCursor.pos()):
             return
@@ -1873,6 +1902,7 @@ class FrostedTranslateCard(QWidget):
         self._restart_auto_hide()
         txt = self._target_english or self._active_english
         if txt and txt != "...":
+            self.show_flash_status("正在朗读")
             self.speakRequested.emit(txt)
 
     def _on_star_clicked(self) -> None:
@@ -1901,6 +1931,8 @@ class FrostedTranslateCard(QWidget):
         self.sync_controls_from_config()
         if checked:
             self._auto_hide_timer.stop()
+            self._edge_tuck_timer.stop()
+            self._untuck_from_edge()
             self.show_flash_status("已置顶常驻")
         else:
             self._restart_auto_hide()
@@ -1918,7 +1950,7 @@ class FrostedTranslateCard(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        if not self._dragging and not self.word_drawer.isVisible():
+        if not self.get_pinned() and not self._dragging and not self.word_drawer.isVisible():
             if self._docked_edge:
                 self._edge_tuck_timer.start(240)
             self._restart_auto_hide()
@@ -1981,7 +2013,7 @@ class FrostedTranslateCard(QWidget):
             self.cardPlacementSaved.emit(pos.x(), pos.y(), new_edge)
             self.positionSaved.emit(pos.x(), pos.y())
 
-            if not self.underMouse() and not self.word_drawer.isVisible():
+            if not self.get_pinned() and not self.underMouse() and not self.word_drawer.isVisible():
                 if self._docked_edge:
                     self._edge_tuck_timer.start(260)
                 self._restart_auto_hide()
@@ -1993,23 +2025,36 @@ class FrostedTranslateCard(QWidget):
 
         full = QRectF(self.rect())
 
-        # Edge-to-edge translucent sheen on top of live Win11 DWM Acrylic blur (zero mismatched inner corner!)
-        grad = QLinearGradient(full.topLeft(), full.bottomLeft())
-        if self._dragging:
-            grad.setColorAt(0.0, QColor(255, 255, 255, 168))
-            grad.setColorAt(1.0, QColor(246, 249, 255, 146))
+        if IS_MAC:
+            mac_path = QPainterPath()
+            mac_path.addRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12.0, 12.0)
+            p.save()
+            p.setClipPath(mac_path)
+            p.fillPath(mac_path, QColor(255, 255, 255, 195))
+            p.drawTiledPixmap(full, get_frosted_noise_tile())
+            p.restore()
+            p.setPen(QPen(QColor(255, 255, 255, 225), 1.0))
+            p.drawRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12.0, 12.0)
+            p.setPen(QPen(QColor(15, 23, 42, 26), 1.0))
+            p.drawRoundedRect(full.adjusted(0.5, 0.5, -0.5, -0.5), 12.0, 12.0)
         else:
-            grad.setColorAt(0.0, QColor(255, 255, 255, 64))
-            grad.setColorAt(1.0, QColor(246, 249, 255, 36))
-        p.fillRect(full, grad)
-        p.drawTiledPixmap(full, get_frosted_noise_tile())
+            # Edge-to-edge translucent sheen on top of live Win11 DWM Acrylic blur (zero mismatched inner corner!)
+            grad = QLinearGradient(full.topLeft(), full.bottomLeft())
+            if self._dragging:
+                grad.setColorAt(0.0, QColor(255, 255, 255, 168))
+                grad.setColorAt(1.0, QColor(246, 249, 255, 146))
+            else:
+                grad.setColorAt(0.0, QColor(255, 255, 255, 64))
+                grad.setColorAt(1.0, QColor(246, 249, 255, 36))
+            p.fillRect(full, grad)
+            p.drawTiledPixmap(full, get_frosted_noise_tile())
 
-        # Delicate top-lit specular glass catchlight matching DWM's 8px rounded corners
-        rim_grad = QLinearGradient(full.topLeft(), full.bottomLeft())
-        rim_grad.setColorAt(0.0, QColor(255, 255, 255, 215))
-        rim_grad.setColorAt(1.0, QColor(255, 255, 255, 55))
-        p.setPen(QPen(rim_grad, 1.0))
-        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 8.0, 8.0)
+            # Delicate top-lit specular glass catchlight matching DWM's 8px rounded corners
+            rim_grad = QLinearGradient(full.topLeft(), full.bottomLeft())
+            rim_grad.setColorAt(0.0, QColor(255, 255, 255, 215))
+            rim_grad.setColorAt(1.0, QColor(255, 255, 255, 55))
+            p.setPen(QPen(rim_grad, 1.0))
+            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 8.0, 8.0)
 
         # Edge-tucked subtle grab pill indicator
         if self._is_edge_tucked and self._docked_edge:

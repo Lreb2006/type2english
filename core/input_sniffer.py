@@ -4,102 +4,104 @@ import ctypes
 import ctypes.wintypes as wintypes
 import os
 import re
+import sys
 import threading
 import time
 from typing import Callable, List, Optional, Tuple
 
-import uiautomation as auto
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
-# Win32 Constants
-WH_KEYBOARD_LL = 13
-WM_KEYDOWN = 0x0100
-WM_SYSKEYDOWN = 0x0104
-WM_KEYUP = 0x0101
-WM_SYSKEYUP = 0x0105
-WM_QUIT = 0x0012
+if IS_WIN:
+    import uiautomation as auto
 
-VK_BACK = 0x08
-VK_RETURN = 0x0D
-VK_SHIFT = 0x10
-VK_CONTROL = 0x11
-VK_MENU = 0x12
-VK_SPACE = 0x20
-VK_LSHIFT = 0xA0
-VK_RSHIFT = 0xA1
-VK_LCONTROL = 0xA2
-VK_RCONTROL = 0xA3
-VK_LMENU = 0xA4
-VK_RMENU = 0xA5
-VK_LWIN = 0x5B
-VK_RWIN = 0x5C
-VK_PROCESSKEY = 0xE5
-VK_V = 0x56
-VK_X = 0x58
-VK_Z = 0x5A
+    WH_KEYBOARD_LL = 13
+    WM_KEYDOWN = 0x0100
+    WM_SYSKEYDOWN = 0x0104
+    WM_KEYUP = 0x0101
+    WM_SYSKEYUP = 0x0105
+    WM_QUIT = 0x0012
 
-WM_GETTEXT = 0x000D
-WM_GETTEXTLENGTH = 0x000E
-SMTO_ABORTIFHUNG = 0x0002
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    VK_BACK = 0x08
+    VK_RETURN = 0x0D
+    VK_SHIFT = 0x10
+    VK_CONTROL = 0x11
+    VK_MENU = 0x12
+    VK_SPACE = 0x20
+    VK_LSHIFT = 0xA0
+    VK_RSHIFT = 0xA1
+    VK_LCONTROL = 0xA2
+    VK_RCONTROL = 0xA3
+    VK_LMENU = 0xA4
+    VK_RMENU = 0xA5
+    VK_LWIN = 0x5B
+    VK_RWIN = 0x5C
+    VK_PROCESSKEY = 0xE5
+    VK_PACKET = 0xE7
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+    WM_GETTEXT = 0x000D
+    WM_GETTEXTLENGTH = 0x000E
+    SMTO_ABORTIFHUNG = 0x0002
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 
-class KBDLLHOOKSTRUCT(ctypes.Structure):
-    _fields_ = [
-        ("vkCode", wintypes.DWORD),
-        ("scanCode", wintypes.DWORD),
-        ("flags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ULONG_PTR),
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("vkCode", wintypes.DWORD),
+            ("scanCode", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class GUITHREADINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("hwndActive", wintypes.HWND),
+            ("hwndFocus", wintypes.HWND),
+            ("hwndCapture", wintypes.HWND),
+            ("hwndMenuOwner", wintypes.HWND),
+            ("hwndMoveSize", wintypes.HWND),
+            ("hwndCaret", wintypes.HWND),
+            ("rcCaret", wintypes.RECT),
+        ]
+
+    HOOKPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+    )
+
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowExW.restype = wintypes.HWND
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+    user32.GetGUIThreadInfo.restype = wintypes.BOOL
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ULONG_PTR),
     ]
-
-
-class GUITHREADINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("flags", wintypes.DWORD),
-        ("hwndActive", wintypes.HWND),
-        ("hwndFocus", wintypes.HWND),
-        ("hwndCapture", wintypes.HWND),
-        ("hwndMenuOwner", wintypes.HWND),
-        ("hwndMoveSize", wintypes.HWND),
-        ("hwndCaret", wintypes.HWND),
-        ("rcCaret", wintypes.RECT),
-    ]
-
-
-HOOKPROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
-)
-
-user32.GetForegroundWindow.restype = wintypes.HWND
-user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-user32.FindWindowExW.restype = wintypes.HWND
-user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-user32.GetClassNameW.restype = ctypes.c_int
-user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
-user32.GetGUIThreadInfo.restype = wintypes.BOOL
-user32.SendMessageTimeoutW.argtypes = [
-    wintypes.HWND,
-    wintypes.UINT,
-    wintypes.WPARAM,
-    wintypes.LPARAM,
-    wintypes.UINT,
-    wintypes.UINT,
-    ctypes.POINTER(ULONG_PTR),
-]
-user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
-user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
-user32.SetWindowsHookExW.restype = wintypes.HHOOK
-user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
-user32.CallNextHookEx.restype = ctypes.c_ssize_t
-user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
-user32.UnhookWindowsHookEx.restype = wintypes.BOOL
-kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+    user32.SetWindowsHookExW.restype = wintypes.HHOOK
+    user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    user32.CallNextHookEx.restype = ctypes.c_ssize_t
+    user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+    user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+else:
+    user32 = None
+    kernel32 = None
 
 ZH_RE = re.compile(r"[\u4e00-\u9fff]")
 COMMENT_PREFIX_RE = re.compile(r"^\s*(?://+|#+|--+|/\*+|\*+|<!--)\s*")
@@ -117,9 +119,38 @@ CLI_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_UI_PLACEHOLDERS = {
+    "message input",
+    "type a message",
+    "send a message",
+    "write a message",
+    "ask anything",
+    "type here",
+    "enter message",
+    "enter text",
+    "search",
+    "chat input",
+    "prompt",
+    "reply",
+    "message",
+}
+
+
+def _is_ui_placeholder(text: str) -> bool:
+    if not text:
+        return False
+    norm = re.sub(r"\s+", " ", text.strip()).lower().rstrip(".…:：")
+    return norm in _UI_PLACEHOLDERS
+
+
+def _sanitize_box_text(txt: Optional[str]) -> Optional[str]:
+    if txt is not None and not ZH_RE.search(txt) and _is_ui_placeholder(txt):
+        return ""
+    return txt
+
 
 def get_hwnd_process_name(hwnd: int) -> str:
-    if not hwnd:
+    if not IS_WIN or not hwnd:
         return ""
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -140,7 +171,7 @@ def get_hwnd_process_name(hwnd: int) -> str:
 
 
 def get_hwnd_pid(hwnd: int) -> int:
-    if not hwnd:
+    if not IS_WIN or not hwnd:
         return 0
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -175,44 +206,20 @@ def extract_new_delta(baseline: str, current: str) -> str:
     return current[prefix_len:end_idx]
 
 
-_UI_PLACEHOLDERS = {
-    "message input",
-    "type a message",
-    "send a message",
-    "write a message",
-    "ask anything",
-    "type here",
-    "enter message",
-    "enter text",
-    "search",
-    "chat input",
-    "prompt",
-    "reply",
-    "message",
-}
-
-
-def _is_ui_placeholder(text: str) -> bool:
-    if not text:
-        return False
-    norm = re.sub(r"\s+", " ", text.strip()).lower().rstrip(".…:：")
-    return norm in _UI_PLACEHOLDERS
-
-
 def clean_and_validate_input(raw_text: str) -> Optional[str]:
-    """Filter out code syntax, URLs, CLI commands, secrets, and UI placeholders while keeping natural Chinese/English."""
+    """Filter out code syntax, URLs, CLI commands, secrets, and UI placeholders while keeping multi-line text."""
     if not raw_text:
         return None
     lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
     if not lines:
         return None
-    text = lines[-1]
+    text = " ".join(lines)
 
     text = COMMENT_PREFIX_RE.sub("", text).strip()
     if text.endswith("*/") or text.endswith("-->"):
         text = re.sub(r"(?:\*/|-->)\s*$", "", text).strip()
 
-    if len(text) < 1 or len(text) > 360:
+    if len(text) < 1 or len(text) > 800:
         return None
     if _is_ui_placeholder(text):
         return None
@@ -238,13 +245,13 @@ def clean_and_validate_input(raw_text: str) -> Optional[str]:
 
 class SentenceStateMachine:
     """
-    Pure testable state machine for 2-stage live translation & explicit sentence boundary commit:
-    1. Live typing -> emits live text immediately, does NOT advance baseline.
-    2. Pause >= pause_delay_sec -> emits pause-translation for full current sentence, does NOT advance baseline.
-    3. Commit (Enter / manual 断句 button / window switch) -> commits confirmed sentence and advances baseline.
+    Pure testable state machine for 2-stage live translation & sentence boundary commit:
+    - Live typing -> emits live text immediately, does NOT advance baseline.
+    - Pause >= pause_delay_sec -> emits pause-translation for full current sentence.
+    - Commit (Enter / window switch in 'auto' mode, or ONLY manual 断句 button/hotkey in 'manual' mode).
     """
 
-    def __init__(self, pause_delay_sec: float = 1.1) -> None:
+    def __init__(self, pause_delay_sec: float = 0.45) -> None:
         self.pause_delay_sec = pause_delay_sec
         self.baseline_text = ""
         self.latest_raw_text = ""
@@ -267,6 +274,7 @@ class SentenceStateMachine:
         cur_raw: Optional[str],
         enter_pressed: bool = False,
         manual_commit: bool = False,
+        allow_clear_on_empty: bool = True,
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """
         Process one sampler tick.
@@ -276,7 +284,7 @@ class SentenceStateMachine:
         pause_out: Optional[str] = None
         commit_out: Optional[str] = None
 
-        # Handle chat input box clearing on Enter (e.g. WeChat/Feishu sent message)
+        # Handle chat input box clearing on Enter (in 'auto' mode)
         if enter_pressed and cur_raw is not None and cur_raw.strip() == "" and self.latest_raw_text.strip() != "":
             delta = extract_new_delta(self.baseline_text, self.latest_raw_text)
             cleaned = clean_and_validate_input(delta) or self.active_sentence
@@ -294,7 +302,7 @@ class SentenceStateMachine:
 
         delta = extract_new_delta(self.baseline_text, self.latest_raw_text)
         # Huge paste guard
-        if len(delta) > 220:
+        if len(delta) > 600:
             self.baseline_text = self.latest_raw_text
             self.active_sentence = ""
             self.last_live_emitted = ""
@@ -319,8 +327,8 @@ class SentenceStateMachine:
                 self.last_live_emitted = cleaned
                 live_out = cleaned
         elif not delta.strip():
-            # User backspaced all newly typed characters back to baseline
-            if self.active_sentence:
+            # Only wipe active UI sentence if user actually backspaced to empty (in manual mode, keep sentence on chat submit!)
+            if self.active_sentence and allow_clear_on_empty:
                 self.active_sentence = ""
                 self.last_live_emitted = ""
                 self.last_pause_translated = ""
@@ -329,7 +337,7 @@ class SentenceStateMachine:
         if (
             self.active_sentence
             and self.last_typing_ts > 0
-            and (now - self.last_typing_ts) >= max(0.3, self.pause_delay_sec)
+            and (now - self.last_typing_ts) >= max(0.2, self.pause_delay_sec)
             and self.active_sentence != self.last_pause_translated
         ):
             self.last_pause_translated = self.active_sentence
@@ -340,10 +348,10 @@ class SentenceStateMachine:
 
 class InputSniffer:
     """
-    Cross-application Windows typing sniffer:
-    - Zero-lag WH_KEYBOARD_LL hook
-    - Dedicated COM STA UI Automation sampler
-    - Two-stage live mirror + configurable pause translation + Enter/manual 断句 commit
+    Cross-platform typing sniffer:
+    - Windows: Zero-lag WH_KEYBOARD_LL hook + dedicated COM STA UI Automation sampler (25ms micro-poll)
+    - macOS: Quartz CGEventSource + Cocoa AXUIElement Accessibility sampler
+    - Supports both 'auto' (Enter / window-switch / manual) and 'manual' (ONLY button/hotkey 断句) commit modes
     """
 
     def __init__(
@@ -354,6 +362,9 @@ class InputSniffer:
         get_ignored_processes: Callable[[], List[str]],
         get_pause_delay_sec: Callable[[], float],
         on_typing_activity: Optional[Callable[[], None]] = None,
+        get_commit_mode: Optional[Callable[[], str]] = None,
+        get_commit_hotkey: Optional[Callable[[], str]] = None,
+        on_hotkey_commit: Optional[Callable[[], None]] = None,
     ) -> None:
         self.on_live_typing = on_live_typing
         self.on_pause_translate = on_pause_translate
@@ -361,6 +372,9 @@ class InputSniffer:
         self.get_ignored_processes = get_ignored_processes
         self.get_pause_delay_sec = get_pause_delay_sec
         self.on_typing_activity = on_typing_activity
+        self.get_commit_mode = get_commit_mode or (lambda: "auto")
+        self.get_commit_hotkey = get_commit_hotkey or (lambda: "Alt+Z")
+        self.on_hotkey_commit = on_hotkey_commit
 
         self.paused = False
         self._own_pid = os.getpid()
@@ -372,11 +386,11 @@ class InputSniffer:
         self._alt_down = False
         self._win_down = False
         self._last_typing_ts = 0.0
+        self._last_ime_vk_ts = 0.0
         self._last_activity_emit_ts = 0.0
-        self._just_pasted_until = 0.0
+        self._last_was_backspace = False
         self._enter_triggered = False
         self._manual_commit_requested = False
-        self._typed_since_commit = False
 
         self._ascii_lock = threading.Lock()
         self._ascii_fallback_buf = ""
@@ -385,26 +399,33 @@ class InputSniffer:
         self._hook_thread: Optional[threading.Thread] = None
         self._hook_thread_id: int = 0
         self._worker_thread: Optional[threading.Thread] = None
-        self._hook_ref: Optional[HOOKPROC] = None
+        self._hook_ref = None
 
     def start(self) -> None:
         self._stop_event.clear()
-        self._hook_thread = threading.Thread(target=self._run_keyboard_hook, name="T2E-KeyHook", daemon=True)
-        self._worker_thread = threading.Thread(target=self._run_uia_sampler, name="T2E-UIASampler", daemon=True)
-        self._hook_thread.start()
-        self._worker_thread.start()
+        if IS_WIN:
+            self._hook_thread = threading.Thread(target=self._run_keyboard_hook, name="T2E-KeyHook", daemon=True)
+            self._worker_thread = threading.Thread(target=self._run_uia_sampler, name="T2E-UIASampler", daemon=True)
+            self._hook_thread.start()
+            self._worker_thread.start()
+        elif IS_MAC:
+            self._worker_thread = threading.Thread(target=self._run_macos_sampler, name="T2E-MacAX", daemon=True)
+            self._worker_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
         self._sample_event.set()
-        if self._hook_thread_id:
+        if IS_WIN and self._hook_thread_id:
             user32.PostThreadMessageW(self._hook_thread_id, WM_QUIT, 0, 0)
 
     def commit_manual(self) -> None:
-        """Called when user clicks the 断句 button on the floating card."""
+        """Called when user clicks the 断句 button or triggers the global 断句 hotkey."""
         self._manual_commit_requested = True
         self._sample_event.set()
 
+    # ------------------------------------------------------------------
+    # Windows Keyboard Hook + UIA Sampler
+    # ------------------------------------------------------------------
     def _run_keyboard_hook(self) -> None:
         self._hook_thread_id = kernel32.GetCurrentThreadId()
 
@@ -423,32 +444,32 @@ class InputSniffer:
                     self._alt_down = is_down
                 elif vk in (VK_LWIN, VK_RWIN):
                     self._win_down = is_down
-                elif is_down:
-                    if self._ctrl_down and vk in (VK_V, VK_X, VK_Z):
-                        self._just_pasted_until = time.monotonic() + 0.75
-                        self._typed_since_commit = False
-                        with self._ascii_lock:
-                            self._ascii_fallback_buf = ""
-                        self._sample_event.set()
-                    elif not self._ctrl_down and not self._alt_down and not self._win_down:
-                        now = time.monotonic()
-                        if vk == VK_RETURN:
+                elif is_down and not self._ctrl_down and not self._alt_down and not self._win_down:
+                    now = time.monotonic()
+                    if vk == VK_PROCESSKEY:
+                        self._last_ime_vk_ts = now
+                    if vk == VK_RETURN:
+                        if self._shift_down or self.get_commit_mode() == "manual":
+                            # Shift+Enter newline or manual-only commit mode: never auto-split on Enter!
+                            self._last_was_backspace = False
+                            self._last_typing_ts = now
+                            self._sample_event.set()
+                        else:
                             self._enter_triggered = True
                             self._sample_event.set()
-                        elif (
-                            vk == VK_PROCESSKEY
-                            or vk == VK_SPACE
-                            or vk == VK_BACK
-                            or (0x30 <= vk <= 0x5A)
-                            or (0xBA <= vk <= 0xDE)
-                        ):
-                            self._typed_since_commit = True
-                            self._last_typing_ts = now
-                            self._update_ascii_buffer(vk)
-                            self._sample_event.set()
+                    elif (
+                        vk in (VK_PROCESSKEY, VK_PACKET, VK_SPACE, VK_BACK)
+                        or (0x30 <= vk <= 0x5A)
+                        or (0x60 <= vk <= 0x6F)
+                        or (0xBA <= vk <= 0xE2)
+                    ):
+                        self._last_was_backspace = vk == VK_BACK
+                        self._last_typing_ts = now
+                        self._update_ascii_buffer(vk)
+                        self._sample_event.set()
                 elif is_up and not self._ctrl_down and not self._alt_down:
-                    if vk in (VK_SPACE, VK_PROCESSKEY) or (0x31 <= vk <= 0x39):
-                        self._typed_since_commit = True
+                    if vk in (VK_SPACE, VK_PROCESSKEY, VK_PACKET) or (0x30 <= vk <= 0x39):
+                        self._last_was_backspace = False
                         self._last_typing_ts = time.monotonic()
                         self._sample_event.set()
 
@@ -475,7 +496,7 @@ class InputSniffer:
 
     def _update_ascii_buffer(self, vk: int) -> None:
         with self._ascii_lock:
-            if vk == VK_PROCESSKEY:
+            if vk in (VK_PROCESSKEY, VK_PACKET):
                 return
             if vk == VK_BACK:
                 self._ascii_fallback_buf = self._ascii_fallback_buf[:-1]
@@ -493,12 +514,12 @@ class InputSniffer:
                 self._ascii_fallback_buf += ","
             elif vk == 0xBF and self._shift_down:
                 self._ascii_fallback_buf += "?"
-            if len(self._ascii_fallback_buf) > 220:
-                self._ascii_fallback_buf = self._ascii_fallback_buf[-220:]
+            if len(self._ascii_fallback_buf) > 400:
+                self._ascii_fallback_buf = self._ascii_fallback_buf[-400:]
 
     @staticmethod
     def _get_window_class(hwnd: int) -> str:
-        if not hwnd:
+        if not IS_WIN or not hwnd:
             return ""
         buf = ctypes.create_unicode_buffer(128)
         user32.GetClassNameW(hwnd, buf, 128)
@@ -506,7 +527,7 @@ class InputSniffer:
 
     def _wake_chromium_accessibility(self, hwnd: int) -> None:
         """Chromium/Electron windows lazily enable UIA only after IAccessible is touched."""
-        if not hwnd or hwnd in self._woken_hwnds:
+        if not IS_WIN or not hwnd or hwnd in self._woken_hwnds:
             return
         cls = self._get_window_class(hwnd)
         if not (cls.startswith("Chrome_WidgetWin") or cls.startswith("CefBrowserWindow")):
@@ -528,7 +549,8 @@ class InputSniffer:
 
     @staticmethod
     def _read_win32_gui_focus_text(fg_hwnd: int) -> Optional[str]:
-        """Win32 fallback using GetGUIThreadInfo + SendMessageTimeoutW(WM_GETTEXT)."""
+        if not IS_WIN:
+            return None
         try:
             tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
             if not tid:
@@ -539,14 +561,14 @@ class InputSniffer:
                 return None
             f_hwnd = gti.hwndFocus
             res = ULONG_PTR(0)
-            if user32.SendMessageTimeoutW(f_hwnd, WM_GETTEXTLENGTH, 0, 0, SMTO_ABORTIFHUNG, 100, ctypes.byref(res)) == 0:
+            if user32.SendMessageTimeoutW(f_hwnd, WM_GETTEXTLENGTH, 0, 0, SMTO_ABORTIFHUNG, 80, ctypes.byref(res)) == 0:
                 return None
-            tlen = min(int(res.value), 512)
+            tlen = min(int(res.value), 1200)
             if tlen == 0:
                 return ""
             buf = ctypes.create_unicode_buffer(tlen + 2)
             if user32.SendMessageTimeoutW(
-                f_hwnd, WM_GETTEXT, tlen + 1, ctypes.addressof(buf), SMTO_ABORTIFHUNG, 120, ctypes.byref(res)
+                f_hwnd, WM_GETTEXT, tlen + 1, ctypes.addressof(buf), SMTO_ABORTIFHUNG, 100, ctypes.byref(res)
             ):
                 return buf.value
         except Exception:
@@ -555,20 +577,14 @@ class InputSniffer:
 
     def _read_focused_text(self, fg_hwnd: int = 0) -> Tuple[Optional[str], bool, Tuple[int, ...]]:
         """
-        Read text and runtime_id from currently focused UI control via UIA GetFocusedControl(),
-        with Win32 WM_GETTEXT fallback for classic controls.
+        Read full text (including multi-line chat boxes) and runtime_id from focused UI element.
         Returns (text_or_none, is_password, runtime_id).
         """
-        def _sanitize(txt: Optional[str]) -> Optional[str]:
-            if txt is not None and not ZH_RE.search(txt) and _is_ui_placeholder(txt):
-                return ""
-            return txt
-
         try:
             elem = auto.GetFocusedControl()
             if not elem:
                 txt = self._read_win32_gui_focus_text(fg_hwnd) if fg_hwnd else None
-                return _sanitize(txt), False, ()
+                return _sanitize_box_text(txt), False, ()
 
             try:
                 if elem.IsPassword:
@@ -591,48 +607,48 @@ class InputSniffer:
             except Exception:
                 pass
 
-            # 1. Fast ValuePattern for standard single/short edit boxes (<=500 chars)
+            # 1. Fast ValuePattern for standard edit boxes (<=1200 chars)
             vp_val: Optional[str] = None
             try:
                 vp = elem.GetPattern(auto.PatternId.ValuePattern)
                 if vp and vp.Value is not None:
                     vp_val = str(vp.Value)
-                    if 0 < len(vp_val) <= 500:
-                        return _sanitize(vp_val), False, runtime_id
+                    if 0 < len(vp_val) <= 1200:
+                        return _sanitize_box_text(vp_val), False, runtime_id
             except Exception:
                 pass
 
-            # 2. TextPattern (VS Code, Chromium, RichEdit, Word, Notepad, Qt)
+            # 2. TextPattern: prefer full DocumentRange for chat boxes (<=1800 chars)
             try:
                 tp = elem.GetPattern(auto.PatternId.TextPattern)
                 if tp:
+                    doc_range = tp.DocumentRange
+                    if doc_range:
+                        doc_text = doc_range.GetText(2000)
+                        if doc_text is not None and len(doc_text) <= 1800:
+                            cleaned_doc = doc_text.rstrip("\r\n")
+                            if cleaned_doc or vp_val is None:
+                                return _sanitize_box_text(cleaned_doc), False, runtime_id
                     sels = tp.GetSelection()
                     if sels and len(sels) > 0:
                         rng = sels[0].Clone()
                         rng.ExpandToEnclosingUnit(auto.TextUnit.Paragraph)
-                        para_text = rng.GetText(500)
+                        para_text = rng.GetText(800)
                         if para_text is not None and para_text.rstrip("\r\n"):
-                            return _sanitize(para_text.rstrip("\r\n")), False, runtime_id
-                    doc_range = tp.DocumentRange
-                    if doc_range:
-                        doc_text = doc_range.GetText(500)
-                        if doc_text is not None:
-                            cleaned_doc = doc_text.rstrip("\r\n")
-                            if cleaned_doc or vp_val is None:
-                                return _sanitize(cleaned_doc), False, runtime_id
+                            return _sanitize_box_text(para_text.rstrip("\r\n")), False, runtime_id
             except Exception:
                 pass
 
             if vp_val is not None:
-                if len(vp_val) > 500:
-                    return _sanitize("\n".join(vp_val.splitlines()[-3:])), False, runtime_id
-                return _sanitize(vp_val), False, runtime_id
+                if len(vp_val) > 1200:
+                    return _sanitize_box_text("\n".join(vp_val.splitlines()[-4:])), False, runtime_id
+                return _sanitize_box_text(vp_val), False, runtime_id
 
             # 3. LegacyIAccessible fallback
             try:
                 lp = elem.GetPattern(auto.PatternId.LegacyIAccessiblePattern)
-                if lp and lp.Value is not None and len(lp.Value) <= 600:
-                    return _sanitize(str(lp.Value)), False, runtime_id
+                if lp and lp.Value is not None and len(lp.Value) <= 1000:
+                    return _sanitize_box_text(str(lp.Value)), False, runtime_id
             except Exception:
                 pass
 
@@ -640,12 +656,12 @@ class InputSniffer:
             if fg_hwnd:
                 w32_txt = self._read_win32_gui_focus_text(fg_hwnd)
                 if w32_txt is not None:
-                    return _sanitize(w32_txt), False, runtime_id
+                    return _sanitize_box_text(w32_txt), False, runtime_id
 
             return None, False, runtime_id
         except Exception:
             if fg_hwnd:
-                return _sanitize(self._read_win32_gui_focus_text(fg_hwnd)), False, ()
+                return _sanitize_box_text(self._read_win32_gui_focus_text(fg_hwnd)), False, ()
             return None, False, ()
 
     def _run_uia_sampler(self) -> None:
@@ -658,7 +674,10 @@ class InputSniffer:
             sm = SentenceStateMachine(pause_delay_sec=self.get_pause_delay_sec())
 
             while not self._stop_event.is_set():
-                self._sample_event.wait(timeout=0.09)
+                now_loop = time.monotonic()
+                dt_key = now_loop - self._last_typing_ts
+                wait_sec = 0.025 if dt_key < 0.35 else (0.06 if dt_key < 1.2 else 0.15)
+                self._sample_event.wait(timeout=wait_sec)
                 self._sample_event.clear()
 
                 if self._stop_event.is_set():
@@ -667,6 +686,7 @@ class InputSniffer:
                     continue
 
                 sm.pause_delay_sec = self.get_pause_delay_sec()
+                commit_mode = self.get_commit_mode()
                 manual_now = self._manual_commit_requested
                 self._manual_commit_requested = False
 
@@ -675,12 +695,16 @@ class InputSniffer:
                     continue
 
                 if get_hwnd_pid(hwnd) == self._own_pid:
-                    if manual_now and sm.active_sentence:
-                        _, _, committed = sm.update(time.monotonic(), None, enter_pressed=False, manual_commit=True)
+                    if manual_now:
+                        to_commit = sm.active_sentence
+                        sm.active_sentence = ""
+                        sm.last_live_emitted = ""
+                        sm.last_pause_translated = ""
+                        sm.baseline_text = sm.latest_raw_text
                         with self._ascii_lock:
                             self._ascii_fallback_buf = ""
-                        if committed:
-                            self.on_sentence_committed(committed)
+                        if to_commit:
+                            self.on_sentence_committed(to_commit)
                     continue
 
                 exe_name = get_hwnd_process_name(hwnd)
@@ -693,7 +717,7 @@ class InputSniffer:
                 now = time.monotonic()
 
                 if hwnd != active_hwnd:
-                    if sm.active_sentence:
+                    if commit_mode == "auto" and sm.active_sentence:
                         self.on_sentence_committed(sm.active_sentence)
                     active_hwnd = hwnd
                     self._wake_chromium_accessibility(hwnd)
@@ -706,12 +730,12 @@ class InputSniffer:
                     self._enter_triggered = False
                     continue
 
-                # Emit immediate typing activity wakeup (even while Chinese IME Pinyin is still composing)
+                # Emit immediate typing activity wakeup
                 if (
                     self.on_typing_activity
                     and self._last_typing_ts > 0
                     and (now - self._last_typing_ts) <= 0.35
-                    and (now - self._last_activity_emit_ts) >= 0.4
+                    and (now - self._last_activity_emit_ts) >= 0.35
                 ):
                     self._last_activity_emit_ts = now
                     try:
@@ -719,11 +743,25 @@ class InputSniffer:
                     except Exception:
                         pass
 
-                enter_now = self._enter_triggered
+                enter_now = self._enter_triggered and (commit_mode != "manual")
                 self._enter_triggered = False
 
+                if enter_now and not manual_now and (now - self._last_ime_vk_ts) <= 1.0:
+                    time.sleep(0.02)
+                    probe_txt, is_pwd, _ = self._read_focused_text(hwnd)
+                    if (
+                        not is_pwd
+                        and probe_txt
+                        and not probe_txt.endswith(("\n", "\r"))
+                        and sm.latest_raw_text
+                        and probe_txt.startswith(sm.latest_raw_text)
+                    ):
+                        appended = probe_txt[len(sm.latest_raw_text) :]
+                        if appended and re.fullmatch(r"[A-Za-z0-9_'-]+", appended):
+                            enter_now = False
+                            self._last_typing_ts = now
+
                 if enter_now or manual_now:
-                    # Read IMMEDIATELY with zero artificial sleep so post-Enter DOM clear / placeholder does not race ahead
                     cur_txt, is_pwd, _ = self._read_focused_text(hwnd)
                     if not is_pwd:
                         delta = extract_new_delta(sm.baseline_text, cur_txt or "") if cur_txt is not None else ""
@@ -736,34 +774,22 @@ class InputSniffer:
                         else:
                             to_commit = cleaned or sm.active_sentence
 
-                        sm.baseline_text = cur_txt or ""
-                        sm.latest_raw_text = cur_txt or ""
+                        sm.baseline_text = cur_txt if cur_txt is not None else sm.latest_raw_text
+                        sm.latest_raw_text = sm.baseline_text
                         sm.active_sentence = ""
                         sm.last_live_emitted = ""
                         sm.last_pause_translated = ""
                         sm.last_typing_ts = 0.0
-                        self._typed_since_commit = False
                         self._last_typing_ts = 0.0
+                        self._last_was_backspace = False
                         with self._ascii_lock:
                             self._ascii_fallback_buf = ""
                         if to_commit:
                             self.on_sentence_committed(to_commit)
                     continue
 
-                # If user hasn't typed any character key since commit/window switch, silently sync baseline only
-                if not self._typed_since_commit:
-                    if (now - self._last_typing_ts) <= 1.2:
-                        cur_txt, is_pwd, _ = self._read_focused_text(hwnd)
-                        if not is_pwd and cur_txt is not None:
-                            sm.baseline_text = cur_txt
-                            sm.latest_raw_text = cur_txt
-                    continue
-
                 if (now - self._last_typing_ts) > max(4.0, sm.pause_delay_sec + 1.5):
                     continue
-
-                if (now - self._last_typing_ts) < 0.35:
-                    time.sleep(0.035)
 
                 cur_txt, is_pwd, rid = self._read_focused_text(hwnd)
                 if is_pwd:
@@ -772,10 +798,16 @@ class InputSniffer:
                         self._ascii_fallback_buf = ""
                     continue
 
-                # Same-window focus switched to a different input box after a pause
-                if rid and active_rid and rid != active_rid and (now - self._last_typing_ts) > 0.6:
-                    if sm.active_sentence:
-                        self.on_sentence_committed(sm.active_sentence)
+                # Only treat RuntimeId change as a brand-new input box if there's NO active mid-sentence
+                # AND the box didn't simply extend the existing text (Chromium changes RuntimeId on DOM edits!)
+                if (
+                    rid
+                    and active_rid
+                    and rid != active_rid
+                    and not sm.active_sentence
+                    and (now - self._last_typing_ts) > 3.0
+                    and not (cur_txt or "").startswith(sm.latest_raw_text or "\x00")
+                ):
                     active_rid = rid
                     sm.reset_for_new_window(cur_txt)
                     with self._ascii_lock:
@@ -784,14 +816,6 @@ class InputSniffer:
                 if rid:
                     active_rid = rid
 
-                if now < self._just_pasted_until:
-                    if cur_txt is not None:
-                        sm.reset_for_new_window(cur_txt)
-                    with self._ascii_lock:
-                        self._ascii_fallback_buf = ""
-                    continue
-
-                # If UIA & WM_GETTEXT could not read custom canvas input, use ASCII fallback buffer
                 effective_txt = cur_txt
                 if effective_txt is None:
                     with self._ascii_lock:
@@ -799,13 +823,25 @@ class InputSniffer:
                             effective_txt = self._ascii_fallback_buf
 
                 sm.last_typing_ts = self._last_typing_ts
+                allow_clear = (commit_mode == "auto") or self._last_was_backspace
                 live_txt, pause_txt, commit_txt = sm.update(
-                    now, effective_txt, enter_pressed=enter_now, manual_commit=False
+                    now,
+                    effective_txt,
+                    enter_pressed=False,
+                    manual_commit=False,
+                    allow_clear_on_empty=allow_clear,
                 )
 
-                if enter_now:
-                    with self._ascii_lock:
-                        self._ascii_fallback_buf = ""
+                # If user submitted chat box on Enter in manual mode (text cleared without backspace),
+                # keep sm.active_sentence & UI visible while resetting raw baseline for the next box input.
+                if (
+                    commit_mode == "manual"
+                    and effective_txt is not None
+                    and effective_txt.strip() == ""
+                    and not self._last_was_backspace
+                ):
+                    sm.baseline_text = ""
+                    sm.latest_raw_text = ""
 
                 if live_txt is not None:
                     self.on_live_typing(live_txt)
@@ -813,3 +849,220 @@ class InputSniffer:
                     self.on_pause_translate(pause_txt)
                 if commit_txt is not None:
                     self.on_sentence_committed(commit_txt)
+
+    # ------------------------------------------------------------------
+    # macOS Native Quartz + Cocoa Accessibility Sampler
+    # ------------------------------------------------------------------
+    def _run_macos_sampler(self) -> None:
+        """
+        Zero-dependency macOS typing & text reader using ApplicationServices (AXUIElement)
+        and CoreGraphics (CGEventSource). Works across browsers, WeChat, Slack, VS Code, Notes.
+        """
+        try:
+            app_svc = ctypes.cdll.LoadLibrary(
+                "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+            )
+            cf = ctypes.cdll.LoadLibrary(
+                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+            )
+        except Exception:
+            return
+
+        # CoreFoundation helpers
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFStringGetLength.restype = ctypes.c_long
+        cf.CFStringGetLength.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+
+        kCFStringEncodingUTF8 = 0x08000100
+
+        def _cfstr(s: str) -> ctypes.c_void_p:
+            return cf.CFStringCreateWithCString(None, s.encode("utf-8"), kCFStringEncodingUTF8)
+
+        def _to_py_str(ref: ctypes.c_void_p) -> Optional[str]:
+            if not ref:
+                return None
+            if cf.CFGetTypeID(ref) != cf.CFStringGetTypeID():
+                return None
+            n = int(cf.CFStringGetLength(ref))
+            buf_len = max(64, n * 4 + 8)
+            buf = ctypes.create_string_buffer(buf_len)
+            if cf.CFStringGetCString(ref, buf, buf_len, kCFStringEncodingUTF8):
+                return buf.value.decode("utf-8", errors="ignore")
+            return None
+
+        app_svc.AXUIElementCreateSystemWide.restype = ctypes.c_void_p
+        app_svc.AXUIElementCopyAttributeValue.restype = ctypes.c_int32
+        app_svc.AXUIElementCopyAttributeValue.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+        ]
+        app_svc.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
+        app_svc.CGEventSourceSecondsSinceLastEventType.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        app_svc.CGEventSourceKeyState.restype = ctypes.c_bool
+        app_svc.CGEventSourceKeyState.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
+
+        try:
+            app_svc.AXIsProcessTrusted.restype = ctypes.c_bool
+            if not app_svc.AXIsProcessTrusted():
+                # Prompt macOS Accessibility sheet once if not yet granted
+                pass
+        except Exception:
+            pass
+
+        sys_wide = app_svc.AXUIElementCreateSystemWide()
+        kAXFocused = _cfstr("AXFocusedUIElement")
+        kAXValue = _cfstr("AXValue")
+        kAXRole = _cfstr("AXRole")
+
+        # macOS virtual keycodes
+        MAC_KEYCODES = {"Z": 6, "Q": 12, "X": 7, "SPACE": 49, "F8": 100, "F9": 101}
+        VK_RET = 36
+        VK_DEL = 51
+        VK_SHIFT_L, VK_SHIFT_R = 56, 60
+        VK_OPT_L, VK_OPT_R = 58, 61
+        VK_CTRL_L = 59
+        VK_CMD_L, VK_CMD_R = 55, 54
+
+        def _hotkey_down() -> bool:
+            hk = (self.get_commit_hotkey() or "").strip().upper()
+            if not hk or hk == "禁用":
+                return False
+            parts = [p.strip() for p in hk.split("+") if p.strip()]
+            opt_req = "ALT" in parts or "OPTION" in parts
+            ctrl_req = "CTRL" in parts or "CONTROL" in parts
+            shift_req = "SHIFT" in parts
+            key_name = parts[-1] if parts else ""
+            code = MAC_KEYCODES.get(key_name)
+            if code is None:
+                return False
+            if opt_req and not (app_svc.CGEventSourceKeyState(1, VK_OPT_L) or app_svc.CGEventSourceKeyState(1, VK_OPT_R)):
+                return False
+            if ctrl_req and not (app_svc.CGEventSourceKeyState(1, VK_CTRL_L) or app_svc.CGEventSourceKeyState(1, VK_CMD_L) or app_svc.CGEventSourceKeyState(1, VK_CMD_R)):
+                return False
+            if shift_req and not (app_svc.CGEventSourceKeyState(1, VK_SHIFT_L) or app_svc.CGEventSourceKeyState(1, VK_SHIFT_R)):
+                return False
+            return bool(app_svc.CGEventSourceKeyState(1, code))
+
+        def _read_mac_focused() -> Tuple[Optional[str], bool]:
+            if not sys_wide:
+                return None, False
+            foc = ctypes.c_void_p()
+            if app_svc.AXUIElementCopyAttributeValue(sys_wide, kAXFocused, ctypes.byref(foc)) != 0 or not foc.value:
+                return None, False
+            try:
+                role_ref = ctypes.c_void_p()
+                if app_svc.AXUIElementCopyAttributeValue(foc, kAXRole, ctypes.byref(role_ref)) == 0 and role_ref.value:
+                    role_s = _to_py_str(role_ref) or ""
+                    cf.CFRelease(role_ref)
+                    if "Secure" in role_s:
+                        return None, True
+                val_ref = ctypes.c_void_p()
+                if app_svc.AXUIElementCopyAttributeValue(foc, kAXValue, ctypes.byref(val_ref)) == 0 and val_ref.value:
+                    val_s = _to_py_str(val_ref)
+                    cf.CFRelease(val_ref)
+                    return _sanitize_box_text(val_s), False
+                return None, False
+            finally:
+                cf.CFRelease(foc)
+
+        sm = SentenceStateMachine(pause_delay_sec=self.get_pause_delay_sec())
+        prev_ret = False
+        prev_hk = False
+        prev_raw: Optional[str] = None
+        last_activity_emit = 0.0
+
+        try:
+            while not self._stop_event.is_set():
+                time.sleep(0.045)
+                if self._stop_event.is_set():
+                    break
+                if self.paused:
+                    continue
+
+                now = time.monotonic()
+                sm.pause_delay_sec = self.get_pause_delay_sec()
+                commit_mode = self.get_commit_mode()
+
+                hk_now = _hotkey_down()
+                if hk_now and not prev_hk and self.on_hotkey_commit:
+                    self.on_hotkey_commit()
+                prev_hk = hk_now
+
+                manual_now = self._manual_commit_requested
+                self._manual_commit_requested = False
+
+                ret_down = bool(app_svc.CGEventSourceKeyState(1, VK_RET))
+                shift_down = bool(app_svc.CGEventSourceKeyState(1, VK_SHIFT_L) or app_svc.CGEventSourceKeyState(1, VK_SHIFT_R))
+                del_down = bool(app_svc.CGEventSourceKeyState(1, VK_DEL))
+                enter_edge = ret_down and not prev_ret and not shift_down and (commit_mode != "manual")
+                prev_ret = ret_down
+
+                secs_since_key = float(app_svc.CGEventSourceSecondsSinceLastEventType(1, 10))
+                if secs_since_key < 0.3:
+                    self._last_typing_ts = now - secs_since_key
+                    if self.on_typing_activity and (now - last_activity_emit) >= 0.35:
+                        last_activity_emit = now
+                        try:
+                            self.on_typing_activity()
+                        except Exception:
+                            pass
+
+                cur_txt, is_pwd = _read_mac_focused()
+                if is_pwd:
+                    sm.reset_for_new_window(None)
+                    continue
+
+                if manual_now or enter_edge:
+                    to_commit = clean_and_validate_input(
+                        extract_new_delta(sm.baseline_text, cur_txt or "")
+                    ) or sm.active_sentence
+                    sm.baseline_text = cur_txt if cur_txt is not None else sm.latest_raw_text
+                    sm.latest_raw_text = sm.baseline_text
+                    sm.active_sentence = ""
+                    sm.last_live_emitted = ""
+                    sm.last_pause_translated = ""
+                    if to_commit:
+                        self.on_sentence_committed(to_commit)
+                    prev_raw = cur_txt
+                    continue
+
+                if cur_txt is not None and cur_txt != prev_raw:
+                    self._last_typing_ts = now
+                    prev_raw = cur_txt
+
+                sm.last_typing_ts = self._last_typing_ts
+                live_txt, pause_txt, commit_txt = sm.update(
+                    now,
+                    cur_txt,
+                    enter_pressed=False,
+                    manual_commit=False,
+                    allow_clear_on_empty=(commit_mode == "auto" or del_down),
+                )
+                if (
+                    commit_mode == "manual"
+                    and cur_txt is not None
+                    and cur_txt.strip() == ""
+                    and not del_down
+                ):
+                    sm.baseline_text = ""
+                    sm.latest_raw_text = ""
+
+                if live_txt is not None:
+                    self.on_live_typing(live_txt)
+                if pause_txt is not None:
+                    self.on_pause_translate(pause_txt)
+                if commit_txt is not None:
+                    self.on_sentence_committed(commit_txt)
+        finally:
+            for ref in (sys_wide, kAXFocused, kAXValue, kAXRole):
+                if ref:
+                    try:
+                        cf.CFRelease(ref)
+                    except Exception:
+                        pass

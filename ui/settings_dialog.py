@@ -157,9 +157,9 @@ class SettingsDialog(QDialog):
 
         self.spin_pause = QDoubleSpinBox()
         self.spin_pause.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
-        self.spin_pause.setRange(0.3, 5.0)
-        self.spin_pause.setSingleStep(0.1)
-        self.spin_pause.setDecimals(1)
+        self.spin_pause.setRange(0.2, 5.0)
+        self.spin_pause.setSingleStep(0.05)
+        self.spin_pause.setDecimals(2)
         self.spin_pause.setSuffix(" 秒")
         self.spin_pause.setValue(self.config.pause_delay_sec)
 
@@ -180,6 +180,13 @@ class SettingsDialog(QDialog):
         self.chk_grammar = QCheckBox("翻译后标记主谓宾定状补、从句与词组")
         self.chk_grammar.setChecked(self.config.show_grammar)
 
+        self.cmb_commit_mode = QComboBox()
+        self.cmb_commit_mode.addItem("自动 + 手动（回车 / 切窗 / 按钮 / 热键）", "auto")
+        self.cmb_commit_mode.addItem("仅手动断句（只按快捷键或断句按钮）", "manual")
+        idx_cm = self.cmb_commit_mode.findData(self.config.commit_mode)
+        if idx_cm >= 0:
+            self.cmb_commit_mode.setCurrentIndex(idx_cm)
+
         self.cmb_hotkey = QComboBox()
         hotkeys = ["Alt+Z", "Alt+Q", "Alt+X", "Ctrl+Shift+Space", "F8", "F9", "禁用"]
         for hk in hotkeys:
@@ -197,6 +204,7 @@ class SettingsDialog(QDialog):
         form.addRow("", self.lbl_test_msg)
         form.addRow("停顿翻译", self.spin_pause)
         form.addRow("自动隐藏", self.spin_autohide)
+        form.addRow("断句方式", self.cmb_commit_mode)
         form.addRow("断句热键", self.cmb_hotkey)
         form.addRow("Anki 牌组", self.edit_anki_deck)
         form.addRow("", self.chk_grammar)
@@ -249,6 +257,7 @@ class SettingsDialog(QDialog):
         self.config.api_model = self.edit_model.text().strip()
         self.config.pause_delay_sec = float(self.spin_pause.value())
         self.config.auto_hide_sec = float(self.spin_autohide.value())
+        self.config.commit_mode = str(self.cmb_commit_mode.currentData() or "auto")
         self.config.commit_hotkey = str(self.cmb_hotkey.currentData() or "Alt+Z")
         self.config.show_grammar = self.chk_grammar.isChecked()
         self.config.edge_semi_hide = self.chk_semi_hide.isChecked()

@@ -23,10 +23,20 @@ from core.tts_engine import TTSEngine
 from ui.floating_ui import FrostedTranslateCard, MiniDockOrb
 from ui.settings_dialog import SettingsDialog
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-WM_T2E_SHOW_CARD = user32.RegisterWindowMessageW("WM_Type2English_ShowCard_v2")
-WM_T2E_QUIT = user32.RegisterWindowMessageW("WM_Type2English_Quit_v4")
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
+if IS_WIN:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    WM_T2E_SHOW_CARD = user32.RegisterWindowMessageW("WM_Type2English_ShowCard_v2")
+    WM_T2E_QUIT = user32.RegisterWindowMessageW("WM_Type2English_Quit_v4")
+else:
+    user32 = None
+    kernel32 = None
+    WM_T2E_SHOW_CARD = 0
+    WM_T2E_QUIT = 0
+
 HWND_BROADCAST = 0xFFFF
 WM_HOTKEY = 0x0312
 HOTKEY_ID_COMMIT = 0x5432
@@ -98,7 +108,7 @@ class WakeupMessageFilter(QAbstractNativeEventFilter):
         self.on_quit_msg = on_quit_msg
 
     def nativeEventFilter(self, eventType: QByteArray | bytes, message: int) -> Tuple[bool, int]:
-        if eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
+        if IS_WIN and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
             msg = wintypes.MSG.from_address(int(message))
             if WM_T2E_SHOW_CARD and msg.message == WM_T2E_SHOW_CARD:
                 self.on_show_card()
@@ -117,6 +127,7 @@ class AsyncSignals(QObject):
     liveTyping = Signal(str)
     pauseTranslate = Signal(str)
     sentenceCommitted = Signal(str)
+    hotkeyCommit = Signal()
     translationResult = Signal(int, str, str, bool)
     wordLookupResult = Signal(int, object)
     ankiSaved = Signal(bool, str)
@@ -157,23 +168,28 @@ class Type2EnglishApp:
             get_ignored_processes=lambda: self.config.ignored_processes,
             get_pause_delay_sec=lambda: self.config.pause_delay_sec,
             on_typing_activity=self.sig.typingActivity.emit,
+            get_commit_mode=lambda: self.config.commit_mode,
+            get_commit_hotkey=lambda: self.config.commit_hotkey,
+            on_hotkey_commit=self.sig.hotkeyCommit.emit,
         )
         self.sniffer.paused = self.config.paused
 
         self._connect_signals()
         self._setup_tray()
-        self._wakeup_filter = WakeupMessageFilter(
-            self.expand_card,
-            self._on_global_commit_hotkey,
-            self.quit_app,
-        )
-        self.app.installNativeEventFilter(self._wakeup_filter)
+        if IS_WIN:
+            self._wakeup_filter = WakeupMessageFilter(
+                self.expand_card,
+                self._on_global_commit_hotkey,
+                self.quit_app,
+            )
+            self.app.installNativeEventFilter(self._wakeup_filter)
 
     def _connect_signals(self) -> None:
         self.sig.typingActivity.connect(self._on_typing_activity)
         self.sig.liveTyping.connect(self._on_live_typing)
         self.sig.pauseTranslate.connect(self._on_pause_translate)
         self.sig.sentenceCommitted.connect(self._on_sentence_committed)
+        self.sig.hotkeyCommit.connect(self._on_global_commit_hotkey)
 
         self.sig.translationResult.connect(self._on_translation_result)
         self.sig.wordLookupResult.connect(self._on_word_lookup_result)
@@ -230,6 +246,8 @@ class Type2EnglishApp:
         self.tray.show()
 
     def _register_commit_hotkey(self) -> None:
+        if not IS_WIN or user32 is None:
+            return
         if self._hotkey_registered:
             try:
                 user32.UnregisterHotKey(None, HOTKEY_ID_COMMIT)
@@ -279,24 +297,34 @@ class Type2EnglishApp:
         self._dispatch_translation(text, is_committed=False)
 
     def _on_sentence_committed(self, text: str) -> None:
-        cur_src = (self.card._active_source or "").strip()
+        clean = text.strip()
         cur_eng = (self.card._active_english or "").strip()
-        if cur_src == text.strip() and cur_eng and cur_eng != "...":
-            # Translation for this exact sentence is already displayed: persist silently & keep on screen!
-            row = self.store.add_sentence(text, cur_eng)
+        if (
+            self.card._translated_for_source == clean
+            and cur_eng
+            and cur_eng != "..."
+        ):
+            row = self.store.add_sentence(clean, cur_eng)
             sid = int(row.get("id") or 0)
             self.card.set_history(self.store.list_recent(50))
             self.card.mark_current_committed(sentence_id=sid)
             return
-        self._dispatch_translation(text, is_committed=True)
+        if self.card.isVisible():
+            self.card.show_flash_status("正在断句翻译...")
+        self._dispatch_translation(clean, is_committed=True)
+
+    def _fallback_ui_commit(self) -> None:
+        src = (self.card._active_source or "").strip()
+        if src and not self.card._last_was_committed:
+            self._on_sentence_committed(src)
 
     def _on_manual_commit_clicked(self) -> None:
         self.sniffer.commit_manual()
+        QTimer.singleShot(70, self._fallback_ui_commit)
 
     def _on_global_commit_hotkey(self) -> None:
         self.sniffer.commit_manual()
-        if self.card.isVisible():
-            self.card.show_flash_status("已断句")
+        QTimer.singleShot(70, self._fallback_ui_commit)
 
     def _dispatch_translation(self, text: str, is_committed: bool) -> None:
         self._req_seq += 1
@@ -331,6 +359,8 @@ class Type2EnglishApp:
 
         if self.config.auto_tts:
             self.tts.speak(english, force=False)
+        else:
+            self.tts.prefetch_async(english)
 
     def _lookup_word_async(self, req_id: int, word: str) -> None:
         def _worker() -> None:
@@ -422,7 +452,7 @@ class Type2EnglishApp:
 
     def _clear_history(self) -> None:
         self.store.clear_history()
-        self.card.set_history([])
+        self.card.on_history_cleared()
 
     def toggle_pause(self) -> None:
         self.config.paused = not self.config.paused
@@ -469,7 +499,7 @@ class Type2EnglishApp:
             self.expand_card()
 
     def quit_app(self) -> None:
-        if self._hotkey_registered:
+        if IS_WIN and user32 is not None and self._hotkey_registered:
             try:
                 user32.UnregisterHotKey(None, HOTKEY_ID_COMMIT)
             except Exception:
@@ -486,6 +516,8 @@ class Type2EnglishApp:
 
 def _get_desktop_mutex_name() -> str:
     """Scope singleton mutex to the current Win32 desktop so sandbox tests never block user's real desktop."""
+    if not IS_WIN:
+        return "Local_Type2English"
     try:
         UOI_NAME = 2
         tid = kernel32.GetCurrentThreadId()
@@ -503,7 +535,9 @@ def _get_desktop_mutex_name() -> str:
 
 
 def _terminate_older_instances() -> None:
-    """Ask any running Type2English instance to exit, falling back to process cleanup if older build."""
+    """Ask any running Type2English instance to exit cleanly."""
+    if not IS_WIN:
+        return
     if WM_T2E_QUIT:
         user32.PostMessageW(HWND_BROADCAST, WM_T2E_QUIT, 0, 0)
         time.sleep(0.35)
@@ -512,8 +546,9 @@ def _terminate_older_instances() -> None:
     try:
         ps_cmd = (
             f"Get-CimInstance Win32_Process | "
-            f"Where-Object {{ ($_.Name -eq 'pythonw.exe' -or $_.Name -eq 'python.exe') -and "
-            f"$_.CommandLine -like '*type2english*main.py*' -and $_.ProcessId -ne {my_pid} }} | "
+            f"Where-Object {{ ($_.Name -eq 'Type2English.exe' -or "
+            f"(($_.Name -eq 'pythonw.exe' -or $_.Name -eq 'python.exe') -and $_.CommandLine -like '*type2english*main.py*')) "
+            f"-and $_.ProcessId -ne {my_pid} }} | "
             f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
         )
         subprocess.run(
@@ -533,29 +568,42 @@ def main() -> None:
     if sys.stderr is None:
         sys.stderr = open(DATA_DIR / "error.log", "a", encoding="utf-8")
 
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Type2English.Desktop.App.4")
-    except Exception:
-        pass
+    if IS_WIN:
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Type2English.Desktop.App.5")
+        except Exception:
+            pass
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
     smoke_test = "--smoke-test" in sys.argv
-    mutex_name = _get_desktop_mutex_name()
-    mutex = kernel32.CreateMutexW(None, False, mutex_name)
+    mutex = None
+    unix_lock_fh = None
 
-    if kernel32.GetLastError() == 183 and not smoke_test:
-        # Seamless upgrade: cleanly replace older running instance when user launches shortcut
-        kernel32.CloseHandle(mutex)
-        _terminate_older_instances()
+    if IS_WIN:
+        mutex_name = _get_desktop_mutex_name()
         mutex = kernel32.CreateMutexW(None, False, mutex_name)
-        if kernel32.GetLastError() == 183:
-            if WM_T2E_SHOW_CARD:
-                user32.PostMessageW(HWND_BROADCAST, WM_T2E_SHOW_CARD, 0, 0)
+        if kernel32.GetLastError() == 183 and not smoke_test:
+            kernel32.CloseHandle(mutex)
+            _terminate_older_instances()
+            mutex = kernel32.CreateMutexW(None, False, mutex_name)
+            if kernel32.GetLastError() == 183:
+                if WM_T2E_SHOW_CARD:
+                    user32.PostMessageW(HWND_BROADCAST, WM_T2E_SHOW_CARD, 0, 0)
+                sys.exit(0)
+        elif kernel32.GetLastError() == 183 and smoke_test:
             sys.exit(0)
-    elif kernel32.GetLastError() == 183 and smoke_test:
-        sys.exit(0)
+    else:
+        try:
+            import fcntl
+
+            lock_path = DATA_DIR / "type2english.lock"
+            unix_lock_fh = open(lock_path, "w")
+            fcntl.flock(unix_lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception:
+            if smoke_test:
+                sys.exit(0)
 
     controller = Type2EnglishApp(app)
     controller.start(smoke_test=smoke_test)
@@ -564,8 +612,13 @@ def main() -> None:
         QTimer.singleShot(900, controller.quit_app)
 
     ret = app.exec()
-    if mutex:
+    if IS_WIN and mutex:
         kernel32.CloseHandle(mutex)
+    if unix_lock_fh:
+        try:
+            unix_lock_fh.close()
+        except Exception:
+            pass
     sys.exit(ret)
 
 

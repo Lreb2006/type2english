@@ -12,8 +12,9 @@ from typing import Dict, List, Optional, Tuple
 import httpx
 import nltk
 
-from core.config import DATA_DIR
+from core.config import BUNDLE_DIR, DATA_DIR
 
+BUNDLED_NLTK_DIR = BUNDLE_DIR / "nltk_data"
 NLTK_DATA_DIR = DATA_DIR / "nltk_data"
 TAGGER_REL_PATH = Path("taggers") / "averaged_perceptron_tagger_eng"
 TAGGER_ZIP_URL = (
@@ -21,8 +22,9 @@ TAGGER_ZIP_URL = (
     "taggers/averaged_perceptron_tagger_eng.zip"
 )
 
-if str(NLTK_DATA_DIR) not in nltk.data.path:
-    nltk.data.path.insert(0, str(NLTK_DATA_DIR))
+for _np in (str(NLTK_DATA_DIR), str(BUNDLED_NLTK_DIR)):
+    if _np not in nltk.data.path:
+        nltk.data.path.insert(0, _np)
 
 ROLE_COLORS: Dict[str, Dict[str, str]] = {
     "S": {"zh": "主语", "badge": "主", "text": "#1D4ED8", "badge_bg": "#DBEAFE", "badge_fg": "#1E40AF"},
@@ -297,10 +299,14 @@ class GrammarAnalysis:
     phrases: List[PhraseInfo] = field(default_factory=list)
 
 
+def _has_tagger() -> bool:
+    return (BUNDLED_NLTK_DIR / TAGGER_REL_PATH).exists() or (NLTK_DATA_DIR / TAGGER_REL_PATH).exists()
+
+
 def _ensure_tagger_downloaded_sync() -> bool:
-    target = NLTK_DATA_DIR / TAGGER_REL_PATH
-    if target.exists():
+    if _has_tagger():
         return True
+    target = NLTK_DATA_DIR / TAGGER_REL_PATH
     try:
         NLTK_DATA_DIR.mkdir(parents=True, exist_ok=True)
         taggers_dir = NLTK_DATA_DIR / "taggers"
@@ -310,7 +316,7 @@ def _ensure_tagger_downloaded_sync() -> bool:
             r.raise_for_status()
             with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
                 zf.extractall(taggers_dir)
-        return target.exists()
+        return _has_tagger()
     except Exception:
         return False
 
@@ -318,7 +324,7 @@ def _ensure_tagger_downloaded_sync() -> bool:
 def ensure_tagger_async() -> None:
     """Ensure NLTK English perceptron tagger is present in background thread."""
     global _TAGGER_DOWNLOAD_STARTED
-    if (NLTK_DATA_DIR / TAGGER_REL_PATH).exists() or _TAGGER_DOWNLOAD_STARTED:
+    if _has_tagger() or _TAGGER_DOWNLOAD_STARTED:
         return
     _TAGGER_DOWNLOAD_STARTED = True
 
@@ -336,7 +342,7 @@ def _get_tagger():
     with _TAGGER_LOCK:
         if _TAGGER_INSTANCE is not None:
             return _TAGGER_INSTANCE
-        if not (NLTK_DATA_DIR / TAGGER_REL_PATH).exists():
+        if not _has_tagger():
             return None
         try:
             from nltk.tag.perceptron import PerceptronTagger

@@ -1,6 +1,6 @@
 PySide6>=6.7.0
 httpx>=0.27.0
 edge-tts>=7.0.0
-uiautomation>=2.0.20
+uiautomation>=2.0.20; sys_platform == "win32"
 pyperclip>=1.8.2
 nltk>=3.8.1

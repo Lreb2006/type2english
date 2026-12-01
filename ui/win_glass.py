@@ -3,68 +3,158 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import random
+import sys
 from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPixmap
 
-user32 = ctypes.windll.user32
-dwmapi = ctypes.windll.dwmapi
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
-GWL_EXSTYLE = -20
-WS_EX_NOACTIVATE = 0x08000000
-WS_EX_TOOLWINDOW = 0x00000080
-WS_EX_TOPMOST = 0x00000008
-SWP_NOMOVE = 0x0002
-SWP_NOSIZE = 0x0001
-SWP_NOACTIVATE = 0x0010
-HWND_TOPMOST = -1
+if IS_WIN:
+    user32 = ctypes.windll.user32
+    dwmapi = ctypes.windll.dwmapi
 
-GetWindowLongPtr = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-SetWindowLongPtr = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+    GWL_EXSTYLE = -20
+    WS_EX_NOACTIVATE = 0x08000000
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_TOPMOST = 0x00000008
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_NOACTIVATE = 0x0010
+    HWND_TOPMOST = -1
 
-# Windows 11 DWM attributes
-DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-DWMWA_WINDOW_CORNER_PREFERENCE = 33
-DWMWCP_ROUND = 2  # Native GPU-antialiased 8px rounded corners + native soft drop shadow
-DWMWA_BORDER_COLOR = 34
-FROST_BORDER_COLORREF = 0x00F2EFEF  # Soft luminous white-frost rim (BGR)
+    GetWindowLongPtr = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+    SetWindowLongPtr = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
 
-# SetWindowCompositionAttribute constants
-WCA_ACCENT_POLICY = 19
-ACCENT_ENABLE_BLURBEHIND = 3
-ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+    # Windows 11 DWM attributes
+    DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+    DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    DWMWCP_ROUND = 2  # Native GPU-antialiased 8px rounded corners + native soft drop shadow
+    DWMWA_BORDER_COLOR = 34
+    FROST_BORDER_COLORREF = 0x00F2EFEF  # Soft luminous white-frost rim (BGR)
 
-# AABBGGRR: alpha=0x8E (~56%) white luminosity layer over DWM live 30px Gaussian blur
-WHITE_ACRYLIC_GRADIENT = 0x8EFFFFFF
+    # SetWindowCompositionAttribute constants
+    WCA_ACCENT_POLICY = 19
+    ACCENT_ENABLE_BLURBEHIND = 3
+    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+
+    # AABBGGRR: alpha=0x8E (~56%) white luminosity layer over DWM live 30px Gaussian blur
+    WHITE_ACRYLIC_GRADIENT = 0x8EFFFFFF
+
+    class ACCENT_POLICY(ctypes.Structure):
+        _fields_ = [
+            ("AccentState", ctypes.c_int),
+            ("AccentFlags", ctypes.c_int),
+            ("GradientColor", ctypes.c_uint32),
+            ("AnimationId", ctypes.c_int),
+        ]
+
+    class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
+        _fields_ = [
+            ("Attribute", ctypes.c_int),
+            ("Data", ctypes.POINTER(ACCENT_POLICY)),
+            ("SizeOfData", ctypes.c_size_t),
+        ]
 
 
-class ACCENT_POLICY(ctypes.Structure):
-    _fields_ = [
-        ("AccentState", ctypes.c_int),
-        ("AccentFlags", ctypes.c_int),
-        ("GradientColor", ctypes.c_uint32),
-        ("AnimationId", ctypes.c_int),
-    ]
+def _mac_configure_floating_glass(ns_view_ptr: int, add_vibrancy: bool = True) -> None:
+    """Configure macOS NSWindow / NSVisualEffectView via pure ctypes Objective-C runtime."""
+    if not IS_MAC or not ns_view_ptr:
+        return
+    try:
+        objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.restype = ctypes.c_void_p
 
+        msg_id = objc.objc_msgSend
+        msg_id.restype = ctypes.c_void_p
 
-class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
-    _fields_ = [
-        ("Attribute", ctypes.c_int),
-        ("Data", ctypes.POINTER(ACCENT_POLICY)),
-        ("SizeOfData", ctypes.c_size_t),
-    ]
+        msg_void_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(objc.objc_msgSend)
+        msg_void_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(objc.objc_msgSend)
+        msg_void_ulong = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(objc.objc_msgSend)
+
+        sel_window = objc.sel_registerName(b"window")
+        ns_win = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
+            ctypes.c_void_p(ns_view_ptr), sel_window
+        )
+        if not ns_win:
+            return
+
+        # NSFloatingWindowLevel = 3
+        msg_void_long(ns_win, objc.sel_registerName(b"setLevel:"), 3)
+        msg_void_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
+        # NSWindowCollectionBehaviorCanJoinAllSpaces (1) | Stationary (16) | FullScreenAuxiliary (256)
+        msg_void_ulong(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), 1 | 16 | 256)
+        msg_void_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), True)
+
+        if add_vibrancy:
+            # Configure light vibrancy background blending if NSVisualEffectView class exists
+            cls_vev = objc.objc_getClass(b"NSVisualEffectView")
+            if cls_vev:
+                sel_subviews = objc.sel_registerName(b"subviews")
+                arr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
+                    ctypes.c_void_p(ns_view_ptr), sel_subviews
+                )
+                cnt = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
+                    arr, objc.sel_registerName(b"count")
+                ) if arr else 0
+                already = False
+                for idx in range(int(cnt)):
+                    sub = ctypes.CFUNCTYPE(
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
+                    )(objc.objc_msgSend)(arr, objc.sel_registerName(b"objectAtIndex:"), idx)
+                    is_vev = ctypes.CFUNCTYPE(
+                        ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+                    )(objc.objc_msgSend)(sub, objc.sel_registerName(b"isKindOfClass:"), cls_vev)
+                    if is_vev:
+                        already = True
+                        break
+                if not already:
+                    class CGRect(ctypes.Structure):
+                        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("w", ctypes.c_double), ("h", ctypes.c_double)]
+
+                    bounds = ctypes.CFUNCTYPE(CGRect, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
+                        ctypes.c_void_p(ns_view_ptr), objc.sel_registerName(b"bounds")
+                    )
+                    alloc_vev = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
+                        cls_vev, objc.sel_registerName(b"alloc")
+                    )
+                    vev = ctypes.CFUNCTYPE(
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, CGRect
+                    )(objc.objc_msgSend)(alloc_vev, objc.sel_registerName(b"initWithFrame:"), bounds)
+                    if vev:
+                        # Material 12 = HUDWindow/Popover light-ish frost; State 1 = Active; Blending 0 = BehindWindow
+                        msg_void_long(vev, objc.sel_registerName(b"setMaterial:"), 12)
+                        msg_void_long(vev, objc.sel_registerName(b"setState:"), 1)
+                        msg_void_long(vev, objc.sel_registerName(b"setBlendingMode:"), 0)
+                        msg_void_ulong(vev, objc.sel_registerName(b"setAutoresizingMask:"), 2 | 16)
+                        ctypes.CFUNCTYPE(
+                            None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p
+                        )(objc.objc_msgSend)(
+                            ctypes.c_void_p(ns_view_ptr),
+                            objc.sel_registerName(b"addSubview:positioned:relativeTo:"),
+                            vev,
+                            -1,  # NSWindowBelow
+                            None,
+                        )
+    except Exception:
+        pass
 
 
 def enable_white_acrylic_glass(hwnd: int, dragging: bool = False) -> None:
     """
-    Enable true real-time Windows 11 Acrylic white matte frosted glass:
-    - Live DWM GPU 30px Gaussian blur + white luminosity layer (ACCENT_ENABLE_ACRYLICBLURBEHIND=4)
-    - Automatically switches to lightweight BLURBEHIND=3 during drag for 60fps smooth dragging
-    - Native GPU-antialiased 8px rounded corners + luminous white-frost outer border
+    Enable real-time white frosted glass across Windows 11 (DWM Acrylic) and macOS (Vibrancy/translucent).
     """
     if not hwnd:
         return
+    if IS_MAC:
+        _mac_configure_floating_glass(hwnd, add_vibrancy=not dragging)
+        return
+    if not IS_WIN:
+        return
+
     try:
         dark = ctypes.c_int(0)
         dwmapi.DwmSetWindowAttribute(
@@ -128,9 +218,9 @@ def get_frosted_noise_tile() -> QPixmap:
     for y in range(size):
         for x in range(size):
             v = rng.randint(0, 19)
-            if v <= 3:  # ~20% fine white crystal highlights
+            if v <= 3:
                 img.setPixelColor(x, y, QColor(255, 255, 255, 16))
-            elif v <= 6:  # ~15% subtle matte grain pits
+            elif v <= 6:
                 img.setPixelColor(x, y, QColor(100, 116, 139, 7))
     _NOISE_TILE = QPixmap.fromImage(img)
     return _NOISE_TILE
@@ -140,6 +230,12 @@ def set_no_activate(hwnd: int, no_activate: bool = True) -> None:
     """Keep floating window topmost without stealing keyboard focus from user's active app."""
     if not hwnd:
         return
+    if IS_MAC:
+        _mac_configure_floating_glass(hwnd, add_vibrancy=False)
+        return
+    if not IS_WIN:
+        return
+
     ex_style = GetWindowLongPtr(hwnd, GWL_EXSTYLE)
     if no_activate:
         new_style = ex_style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST

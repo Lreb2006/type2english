@@ -1,12 +1,28 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List
 
-APP_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = APP_DIR / "data"
+APP_VERSION = "1.0.0"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+EXE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else BUNDLE_DIR
+APP_DIR = BUNDLE_DIR
+
+if IS_FROZEN and not (EXE_DIR / "portable.flag").exists():
+    if sys.platform == "win32":
+        DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Type2English" / "data"
+    elif sys.platform == "darwin":
+        DATA_DIR = Path.home() / "Library" / "Application Support" / "Type2English" / "data"
+    else:
+        DATA_DIR = Path.home() / ".local" / "share" / "Type2English" / "data"
+else:
+    DATA_DIR = EXE_DIR / "data"
+
 AUDIO_CACHE_DIR = DATA_DIR / "audio_cache"
 CONFIG_PATH = DATA_DIR / "config.json"
 HISTORY_DB_PATH = DATA_DIR / "history.db"
@@ -58,7 +74,7 @@ API_PROVIDERS: List[Dict[str, str]] = [
 
 @dataclass
 class AppConfig:
-    config_version: int = 3
+    config_version: int = 5
 
     # Translation backend (default: persistent Google Translate ~360ms)
     api_provider: str = "google_gtx"
@@ -68,11 +84,12 @@ class AppConfig:
     enable_fallback: bool = True
 
     # Timing & Interaction
-    pause_delay_sec: float = 1.1
+    pause_delay_sec: float = 0.45
     auto_hide_sec: float = 12.0
     edge_semi_hide: bool = True
     paused: bool = False
     pinned: bool = False
+    commit_mode: str = "auto"  # "auto" (自动+手动) or "manual" (仅手动按快捷键或断句按钮)
     commit_hotkey: str = "Alt+Z"
     show_grammar: bool = True
     card_docked_edge: str = ""
@@ -141,6 +158,12 @@ class AppConfig:
                 if abs(cfg.auto_hide_sec - 5.0) < 0.01:
                     cfg.auto_hide_sec = 12.0
                 cfg.config_version = 3
+            if ver < 4:
+                cfg.config_version = 4
+            if ver < 5:
+                if abs(cfg.pause_delay_sec - 1.1) < 0.01 or abs(cfg.pause_delay_sec - 0.75) < 0.01:
+                    cfg.pause_delay_sec = 0.45
+                cfg.config_version = 5
                 cfg.save()
 
             return cfg
