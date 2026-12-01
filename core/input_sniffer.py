@@ -104,6 +104,65 @@ else:
     kernel32 = None
 
 ZH_RE = re.compile(r"[\u4e00-\u9fff]")
+
+_WIN_HOTKEY_VK_MAP = {
+    "SPACE": 0x20,
+    "F1": 0x70,
+    "F2": 0x71,
+    "F3": 0x72,
+    "F4": 0x73,
+    "F5": 0x74,
+    "F6": 0x75,
+    "F7": 0x76,
+    "F8": 0x77,
+    "F9": 0x78,
+    "F10": 0x79,
+    "F11": 0x7A,
+    "F12": 0x7B,
+}
+
+
+def parse_win_hotkey(spec: str) -> Optional[Tuple[bool, bool, bool, int]]:
+    """Parse a hotkey string like 'Alt+Z' or 'Ctrl+Shift+Space' -> (ctrl, alt, shift, vk)."""
+    clean = (spec or "").strip()
+    if not clean or clean == "禁用":
+        return None
+    parts = [p.strip().upper() for p in clean.split("+") if p.strip()]
+    if not parts:
+        return None
+    need_ctrl = False
+    need_alt = False
+    need_shift = False
+    vk = 0
+    for p in parts:
+        if p in ("CTRL", "CONTROL"):
+            need_ctrl = True
+        elif p in ("ALT", "OPTION"):
+            need_alt = True
+        elif p == "SHIFT":
+            need_shift = True
+        elif p in _WIN_HOTKEY_VK_MAP:
+            vk = _WIN_HOTKEY_VK_MAP[p]
+        elif len(p) == 1 and "A" <= p <= "Z":
+            vk = ord(p)
+        elif len(p) == 1 and "0" <= p <= "9":
+            vk = ord(p)
+    if vk == 0:
+        return None
+    return need_ctrl, need_alt, need_shift, vk
+
+
+def matches_win_hotkey(spec: str, ctrl: bool, alt: bool, shift: bool, win: bool, vk: int) -> bool:
+    """Check whether a low-level hook keydown state matches the configured hotkey."""
+    if win:
+        return False
+    parsed = parse_win_hotkey(spec)
+    if not parsed:
+        return False
+    need_ctrl, need_alt, need_shift, target_vk = parsed
+    if vk != target_vk:
+        return False
+    return ctrl == need_ctrl and alt == need_alt and shift == need_shift
 COMMENT_PREFIX_RE = re.compile(r"^\s*(?://+|#+|--+|/\*+|\*+|<!--)\s*")
 URL_OR_PATH_RE = re.compile(
     r"^(?:https?://|ftp://|file://|[a-zA-Z]:\\|\\\\|/[a-zA-Z0-9._-]+/)", re.IGNORECASE
@@ -388,6 +447,7 @@ class InputSniffer:
         self._last_typing_ts = 0.0
         self._last_ime_vk_ts = 0.0
         self._last_activity_emit_ts = 0.0
+        self._last_hotkey_ts = 0.0
         self._last_was_backspace = False
         self._enter_triggered = False
         self._manual_commit_requested = False
@@ -444,6 +504,24 @@ class InputSniffer:
                     self._alt_down = is_down
                 elif vk in (VK_LWIN, VK_RWIN):
                     self._win_down = is_down
+                elif is_down and matches_win_hotkey(
+                    self.get_commit_hotkey(),
+                    self._ctrl_down,
+                    self._alt_down,
+                    self._shift_down,
+                    self._win_down,
+                    vk,
+                ):
+                    now = time.monotonic()
+                    if (now - self._last_hotkey_ts) >= 0.28:
+                        self._last_hotkey_ts = now
+                        if self.on_hotkey_commit:
+                            try:
+                                self.on_hotkey_commit()
+                            except Exception:
+                                pass
+                        else:
+                            self.commit_manual()
                 elif is_down and not self._ctrl_down and not self._alt_down and not self._win_down:
                     now = time.monotonic()
                     if vk == VK_PROCESSKEY:

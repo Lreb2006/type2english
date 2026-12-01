@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 EXE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else BUNDLE_DIR
@@ -74,9 +74,9 @@ API_PROVIDERS: List[Dict[str, str]] = [
 
 @dataclass
 class AppConfig:
-    config_version: int = 5
+    config_version: int = 6
 
-    # Translation backend (default: persistent Google Translate ~360ms)
+    # Translation backend (default: resilient Google Translate multi-endpoint)
     api_provider: str = "google_gtx"
     api_base_url: str = "https://translate.googleapis.com"
     api_key: str = ""
@@ -93,6 +93,11 @@ class AppConfig:
     commit_hotkey: str = "Alt+Z"
     show_grammar: bool = True
     card_docked_edge: str = ""
+
+    # Updates
+    auto_check_update: bool = True
+    skipped_update_version: str = ""
+    last_seen_version: str = ""
 
     # Position memory (-1 means smart default corner/edge)
     orb_x: int = -1
@@ -164,6 +169,10 @@ class AppConfig:
                 if abs(cfg.pause_delay_sec - 1.1) < 0.01 or abs(cfg.pause_delay_sec - 0.75) < 0.01:
                     cfg.pause_delay_sec = 0.45
                 cfg.config_version = 5
+            if ver < 6:
+                if cfg.pause_delay_sec >= 1.4:
+                    cfg.pause_delay_sec = 0.45
+                cfg.config_version = 6
                 cfg.save()
 
             return cfg

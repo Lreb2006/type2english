@@ -14,14 +14,15 @@ from PySide6.QtCore import QAbstractNativeEventFilter, QByteArray, QObject, Qt, 
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from core.config import APP_DIR, DATA_DIR, AppConfig
+from core.config import APP_DIR, APP_VERSION, DATA_DIR, AppConfig
 from core.grammar_analyzer import ensure_tagger_async
 from core.history_anki import AnkiClient, HistoryStore
 from core.input_sniffer import InputSniffer
 from core.translator import Translator
 from core.tts_engine import TTSEngine
+from core.updater import AppUpdater, UpdateInfo
 from ui.floating_ui import FrostedTranslateCard, MiniDockOrb
-from ui.settings_dialog import SettingsDialog
+from ui.settings_dialog import SettingsDialog, UpdateNotifyDialog
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -133,6 +134,9 @@ class AsyncSignals(QObject):
     ankiSaved = Signal(bool, str)
     apiTestResult = Signal(bool, str, object)
     ankiSyncResult = Signal(str, int)
+    updateCheckResult = Signal(bool, str, object, bool)  # (ok, msg, UpdateInfo|None, is_silent)
+    updateDownloadProgress = Signal(int, int)
+    updateApplyResult = Signal(bool, str)
 
 
 class Type2EnglishApp:
@@ -143,10 +147,16 @@ class Type2EnglishApp:
         self.translator = Translator(self.config)
         self.tts = TTSEngine(self.config)
         self.anki = AnkiClient(self.config, self.store, self.tts)
+        self.updater = AppUpdater()
 
         self._req_seq = 0
+        self._commit_in_flight_source = ""
+        self._last_hotkey_fire_ts = 0.0
         self._settings_dlg: Optional[SettingsDialog] = None
+        self._update_dlg: Optional[UpdateNotifyDialog] = None
         self._hotkey_registered = False
+        self._hotkey_hwnd: int = 0
+        self._hotkey_conflict = False
 
         self.sig = AsyncSignals()
         self.orb = MiniDockOrb(
@@ -196,6 +206,9 @@ class Type2EnglishApp:
         self.sig.ankiSaved.connect(self._on_anki_saved)
         self.sig.apiTestResult.connect(self._on_api_test_result)
         self.sig.ankiSyncResult.connect(self._on_anki_sync_result)
+        self.sig.updateCheckResult.connect(self._on_update_check_result)
+        self.sig.updateDownloadProgress.connect(self._on_update_download_progress)
+        self.sig.updateApplyResult.connect(self._on_update_apply_result)
 
         self.orb.expandRequested.connect(self.expand_card)
         self.orb.settingsRequested.connect(self.open_settings)
@@ -233,8 +246,12 @@ class Type2EnglishApp:
         menu.addAction(self.act_pause)
 
         act_settings = QAction("设置...", menu)
-        act_settings.triggered.connect(self.open_settings)
+        act_settings.triggered.connect(lambda: self.open_settings("general"))
         menu.addAction(act_settings)
+
+        act_about = QAction(f"关于与更新 (v{APP_VERSION})...", menu)
+        act_about.triggered.connect(lambda: self.open_settings("about"))
+        menu.addAction(act_about)
 
         menu.addSeparator()
         act_quit = QAction("退出", menu)
@@ -250,19 +267,29 @@ class Type2EnglishApp:
             return
         if self._hotkey_registered:
             try:
-                user32.UnregisterHotKey(None, HOTKEY_ID_COMMIT)
+                user32.UnregisterHotKey(self._hotkey_hwnd or None, HOTKEY_ID_COMMIT)
             except Exception:
                 pass
             self._hotkey_registered = False
+            self._hotkey_hwnd = 0
 
+        self._hotkey_conflict = False
         parsed = _parse_hotkey(self.config.commit_hotkey)
         if parsed:
             mods, vk = parsed
             try:
-                if user32.RegisterHotKey(None, HOTKEY_ID_COMMIT, mods, vk):
+                hwnd = int(self.card.winId())
+                if user32.RegisterHotKey(hwnd, HOTKEY_ID_COMMIT, mods, vk):
                     self._hotkey_registered = True
+                    self._hotkey_hwnd = hwnd
+                elif user32.RegisterHotKey(None, HOTKEY_ID_COMMIT, mods, vk):
+                    self._hotkey_registered = True
+                    self._hotkey_hwnd = 0
+                else:
+                    # System app holds RegisterHotKey; WH_KEYBOARD_LL in InputSniffer still handles it
+                    self._hotkey_conflict = True
             except Exception:
-                pass
+                self._hotkey_conflict = True
 
     def start(self, smoke_test: bool = False) -> None:
         self.sniffer.start()
@@ -272,6 +299,8 @@ class Type2EnglishApp:
             ensure_tagger_async()
             self.card.set_idle_message("已就绪，开始打字将同步显示英文")
             self.expand_card()
+            if self.config.auto_check_update:
+                QTimer.singleShot(3500, lambda: self._check_update_async(silent=True))
         else:
             self.orb.place_at(self.config.orb_x, self.config.orb_y, tuck_if_edge=True)
             self.orb.show()
@@ -298,6 +327,11 @@ class Type2EnglishApp:
 
     def _on_sentence_committed(self, text: str) -> None:
         clean = text.strip()
+        if not clean:
+            return
+        if self._commit_in_flight_source == clean:
+            return
+
         cur_eng = (self.card._active_english or "").strip()
         if (
             self.card._translated_for_source == clean
@@ -309,22 +343,30 @@ class Type2EnglishApp:
             self.card.set_history(self.store.list_recent(50))
             self.card.mark_current_committed(sentence_id=sid)
             return
+
+        self._commit_in_flight_source = clean
         if self.card.isVisible():
             self.card.show_flash_status("正在断句翻译...")
         self._dispatch_translation(clean, is_committed=True)
 
-    def _fallback_ui_commit(self) -> None:
+    def _fallback_ui_commit(self, notify_empty: bool = False) -> None:
         src = (self.card._active_source or "").strip()
-        if src and not self.card._last_was_committed:
+        if src and not self.card._last_was_committed and self._commit_in_flight_source != src:
             self._on_sentence_committed(src)
+        elif notify_empty and not src and not self._commit_in_flight_source and self.card.isVisible():
+            self.card.show_flash_status("当前暂无待断句文本")
 
     def _on_manual_commit_clicked(self) -> None:
         self.sniffer.commit_manual()
-        QTimer.singleShot(70, self._fallback_ui_commit)
+        QTimer.singleShot(70, lambda: self._fallback_ui_commit(notify_empty=True))
 
     def _on_global_commit_hotkey(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_hotkey_fire_ts) < 0.25:
+            return
+        self._last_hotkey_fire_ts = now
         self.sniffer.commit_manual()
-        QTimer.singleShot(70, self._fallback_ui_commit)
+        QTimer.singleShot(70, lambda: self._fallback_ui_commit(notify_empty=False))
 
     def _dispatch_translation(self, text: str, is_committed: bool) -> None:
         self._req_seq += 1
@@ -335,8 +377,7 @@ class Type2EnglishApp:
                 eng, _ = self.translator.translate(text)
             except Exception:
                 eng = ""
-            if eng:
-                self.sig.translationResult.emit(seq, text, eng, is_committed)
+            self.sig.translationResult.emit(seq, text, eng or "", is_committed)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -344,10 +385,17 @@ class Type2EnglishApp:
         if not is_committed and seq < self._req_seq:
             return
 
+        if is_committed and self._commit_in_flight_source == source.strip():
+            self._commit_in_flight_source = ""
+
         if self.orb.isVisible():
             self.orb.hide()
         if not self.card.isVisible():
             self.card.place_smartly(self.config.card_x, self.config.card_y, self.config.card_docked_edge)
+
+        if not (english or "").strip():
+            self.card.on_translation_failed(source, is_committed=is_committed)
+            return
 
         sid = 0
         if is_committed:
@@ -404,21 +452,91 @@ class Type2EnglishApp:
         self.orb.place_at(self.config.orb_x, self.config.orb_y, tuck_if_edge=True)
         self.orb.show()
 
-    def open_settings(self) -> None:
+    def open_settings(self, initial_tab: str = "general") -> None:
+        tab = initial_tab if isinstance(initial_tab, str) else "general"
         if self._settings_dlg and self._settings_dlg.isVisible():
+            self._settings_dlg._switch_tab(1 if tab == "about" else 0)
             self._settings_dlg.raise_()
             self._settings_dlg.activateWindow()
             return
         dlg = SettingsDialog(
             config=self.config,
             pending_anki_count=self.store.pending_anki_count(),
+            hotkey_conflict=self._hotkey_conflict,
+            initial_tab=tab,
         )
         dlg.settingsSaved.connect(self._on_settings_saved)
         dlg.testConnectionRequested.connect(self._test_api_async)
         dlg.syncAnkiRequested.connect(self._sync_anki_async)
         dlg.clearHistoryRequested.connect(self._clear_history)
+        dlg.checkUpdateRequested.connect(lambda: self._check_update_async(silent=False))
+        dlg.hotUpdateRequested.connect(self._start_hot_update_async)
         self._settings_dlg = dlg
         dlg.exec()
+
+    def _check_update_async(self, silent: bool = False) -> None:
+        def _worker() -> None:
+            ok, msg, info = self.updater.check_for_update()
+            self.sig.updateCheckResult.emit(ok, msg, info, silent)
+
+        threading.Thread(target=_worker, name="T2E-UpdateCheck", daemon=True).start()
+
+    def _on_update_check_result(self, ok: bool, msg: str, info_obj: object, is_silent: bool) -> None:
+        info = info_obj if isinstance(info_obj, UpdateInfo) else None
+        if self._settings_dlg and self._settings_dlg.isVisible():
+            self._settings_dlg.set_update_check_result(ok, msg, info)
+            return
+        if is_silent and ok and info and info.has_update:
+            if (self.config.skipped_update_version or "").strip() == info.latest_version:
+                return
+            self._show_update_notify_dialog(info)
+
+    def _show_update_notify_dialog(self, info: UpdateInfo) -> None:
+        if self._update_dlg and self._update_dlg.isVisible():
+            self._update_dlg.raise_()
+            self._update_dlg.activateWindow()
+            return
+        dlg = UpdateNotifyDialog(info)
+        dlg.skipVersionRequested.connect(self._on_skip_update_version)
+        dlg.hotUpdateRequested.connect(self._start_hot_update_async)
+        self._update_dlg = dlg
+        dlg.exec()
+
+    def _on_skip_update_version(self, ver: str) -> None:
+        self.config.skipped_update_version = ver.strip()
+        self.config.save()
+
+    def _start_hot_update_async(self, info_obj: object) -> None:
+        if not isinstance(info_obj, UpdateInfo):
+            return
+        info = info_obj
+
+        def _worker() -> None:
+            ok_dl, msg_dl, staged = self.updater.download_and_stage(
+                info,
+                on_progress=lambda d, t: self.sig.updateDownloadProgress.emit(d, t),
+            )
+            if not ok_dl or not staged:
+                self.sig.updateApplyResult.emit(False, msg_dl)
+                return
+            ok_apply, msg_apply = self.updater.apply_staged_update(info, staged)
+            self.sig.updateApplyResult.emit(ok_apply, msg_apply)
+
+        threading.Thread(target=_worker, name="T2E-HotUpdate", daemon=True).start()
+
+    def _on_update_download_progress(self, done: int, total: int) -> None:
+        if self._settings_dlg and self._settings_dlg.isVisible():
+            self._settings_dlg.set_update_download_progress(done, total)
+        if self._update_dlg and self._update_dlg.isVisible():
+            self._update_dlg.set_download_progress(done, total)
+
+    def _on_update_apply_result(self, ok: bool, msg: str) -> None:
+        if self._settings_dlg and self._settings_dlg.isVisible():
+            self._settings_dlg.set_update_apply_status(ok, msg)
+        if self._update_dlg and self._update_dlg.isVisible():
+            self._update_dlg.set_apply_status(ok, msg)
+        if ok:
+            QTimer.singleShot(500, self.quit_app)
 
     def _on_settings_saved(self) -> None:
         self.translator.clear_cache()
@@ -501,10 +619,11 @@ class Type2EnglishApp:
     def quit_app(self) -> None:
         if IS_WIN and user32 is not None and self._hotkey_registered:
             try:
-                user32.UnregisterHotKey(None, HOTKEY_ID_COMMIT)
+                user32.UnregisterHotKey(self._hotkey_hwnd or None, HOTKEY_ID_COMMIT)
             except Exception:
                 pass
             self._hotkey_registered = False
+            self._hotkey_hwnd = 0
         self.sniffer.stop()
         self.tts.stop()
         self.translator.close()

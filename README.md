@@ -12,9 +12,9 @@ Windows 极简亚克力白色磨砂毛玻璃实时打字翻译与语法伴侣—
 
 | 平台 | 推荐安装包 | 说明 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (推荐)** | `Type2English-Setup-v1.0.0-win64.exe` | 图形化向导一键安装，自动创建桌面快捷方式与开始菜单（支持内置卸载与开机自启） |
-| **Windows 绿色免安装版** | `Type2English-Portable-v1.0.0-win64.zip` | 解压即用（数据与配置保存在当前目录 `data/`，适合随身携带） |
-| **macOS (Apple Silicon / Intel)** | `Type2English-v1.0.0-macOS.zip` | 解压后双击运行 `双击安装_Mac.command`，自动在 `~/Applications/` 生成应用并申请辅助功能权限 |
+| **Windows 10/11 (推荐)** | `Type2English-Setup-v1.1.0-win64.exe` | 图形化向导一键安装，自动创建桌面快捷方式与开始菜单（支持内置卸载、开机自启与一键热更新） |
+| **Windows 绿色免安装版** | `Type2English-Portable-v1.1.0-win64.zip` | 解压即用（数据与配置保存在当前目录 `data/`，支持应用内热更新） |
+| **macOS (Apple Silicon / Intel)** | `Type2English-v1.1.0-macOS.zip` | 解压后双击运行 `双击安装_Mac.command`，自动在 `~/Applications/` 生成应用并支持热更新 |
 
 > **提示**：macOS 首次使用全局输入监听时，请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 `敲敲英语` / `Python`。
 

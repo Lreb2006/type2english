@@ -1597,7 +1597,27 @@ class FrostedTranslateCard(QWidget):
         self._target_id = sentence_id
         self._last_was_committed = True
         self.breathing_dot.set_breathing(False)
-        self._set_base_status("已确认")
+        self._set_base_status("已断句")
+        self._ensure_visible_and_reset_timer()
+
+    def on_translation_failed(self, source_text: str, is_committed: bool = False) -> None:
+        """Show recoverable network failure hint instead of staying stuck on '...' forever."""
+        self._untuck_from_edge()
+        self._active_source = source_text
+        self._active_english = ""
+        self._translated_for_source = ""
+        self._active_sentence_id = 0
+        self._last_was_committed = False
+        self._current_analysis = None
+
+        self.word_drawer.hide()
+        self.grammar_box.hide()
+        self.lbl_chinese.setText(source_text)
+        self.lbl_chinese.setVisible(bool(source_text))
+        self.word_flow.set_placeholder("网络波动，暂未获取译文（点「断句」重试）", muted=True)
+        self.breathing_dot.set_breathing(False)
+        self._set_base_status("翻译失败 · 请重试")
+        self._recompute_dynamic_height()
         self._ensure_visible_and_reset_timer()
 
     def on_word_lookup_ready(self, req_id: int, data: Dict[str, Any]) -> None:

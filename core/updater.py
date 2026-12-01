@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import httpx
+
+from core.config import APP_DIR, APP_VERSION, DATA_DIR, EXE_DIR, IS_FROZEN
+
+GITHUB_REPO = "Lreb2006/type2english"
+GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
+GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"
+GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+
+BUILTIN_CHANGELOG: List[Dict[str, Any]] = [
+    {
+        "version": "v1.1.0",
+        "date": "2026-12-01",
+        "title": "翻译防限流容灾、断句热键底层修复与内置热更新",
+        "items": [
+            "[修复] 谷歌翻译 gtx 节点触发 HTTP 429 限流导致一直显示「···」不出译文：新增多节点容灾切换（tw-ob → clients5 → dict-chrome-ex → gtx）与 120s 冷却机制，并增加国内免代理有道移动端保底。",
+            "[修复] 网络失败时不再无限卡在「···」，新增明确错误提示与点「断句」重试；消除 70ms 异步断句二次重复入库竞态。",
+            "[修复] Windows 底层键盘钩子（WH_KEYBOARD_LL）完整接入断句热键，即使 Alt+Z 被显卡覆盖层占用仍能触发，并在设置界面显示热键冲突提醒。",
+            "[修复] 自动将旧配置停顿阈值（≥1.4s）迁移至默认 0.45s，输入停顿响应更迅速。",
+            "[新增]「关于与更新」标签页、内置更新与修复日志、启动后台检查新版及应用内一键热更新。",
+        ],
+    },
+    {
+        "version": "v1.0.0",
+        "date": "2026-12-01",
+        "title": "首个正式发行版（Windows + macOS）",
+        "items": [
+            "[特性] Win11 原生 DWM Acrylic 白色磨砂毛玻璃单浮窗与 macOS Vibrancy 兼容。",
+            "[特性] 两阶段实时打字追踪与「自动+手动 / 仅手动断句」双模式设置。",
+            "[特性] 本地 NLTK 词性句法拆解（主谓宾定状补、从句与常用词组）及点击查词与近义词变形替换。",
+            "[特性] Edge-TTS 后台预加载、AnkiConnect 同步、桌面贴边收起与图钉置顶常驻。",
+        ],
+    },
+]
+
+
+def parse_semver(ver: str) -> Tuple[int, int, int]:
+    clean = (ver or "").strip().lstrip("vV")
+    nums = [int(x) for x in re.findall(r"\d+", clean)[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return nums[0], nums[1], nums[2]
+
+
+def detect_install_mode() -> str:
+    if IS_FROZEN:
+        if sys.platform == "win32":
+            return "win_portable" if (EXE_DIR / "portable.flag").exists() else "win_setup"
+        return "mac_patch"
+    if sys.platform == "darwin":
+        return "mac_patch"
+    return "source_patch"
+
+
+def install_mode_label(mode: str) -> str:
+    return {
+        "win_setup": "Windows 安装版 (热更新包)",
+        "win_portable": "Windows 绿色便携版 (热更新覆盖)",
+        "source_patch": "Windows 源码版 (轻量热更新包)",
+        "mac_patch": "macOS 版 (轻量热更新包)",
+    }.get(mode, mode)
+
+
+def format_builtin_changelog() -> str:
+    blocks: List[str] = []
+    for entry in BUILTIN_CHANGELOG:
+        lines = [f"{entry['version']}  ({entry['date']}) — {entry['title']}"]
+        for item in entry["items"]:
+            lines.append(f"  • {item}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+@dataclass
+class UpdateInfo:
+    has_update: bool
+    latest_version: str
+    current_version: str
+    published_at: str
+    release_notes: str
+    html_url: str
+    asset_name: str
+    asset_url: str
+    asset_size: int
+    install_mode: str
+
+
+class AppUpdater:
+    """Checks GitHub Releases for new versions, downloads verified assets, and hot-applies updates."""
+
+    def __init__(self) -> None:
+        self.updates_dir = DATA_DIR / "updates"
+        self.updates_dir.mkdir(parents=True, exist_ok=True)
+        self._headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"Type2English/{APP_VERSION}",
+        }
+
+    def _select_asset(self, assets: List[Dict[str, Any]], mode: str) -> Tuple[str, str, int]:
+        def _find(pred: Callable[[str], bool]) -> Optional[Dict[str, Any]]:
+            for a in assets:
+                name = str(a.get("name") or "")
+                if pred(name):
+                    return a
+            return None
+
+        chosen: Optional[Dict[str, Any]] = None
+        if mode == "win_setup":
+            chosen = _find(lambda n: "Setup" in n and n.lower().endswith(".exe"))
+        elif mode == "win_portable":
+            chosen = _find(lambda n: "Portable" in n and n.lower().endswith(".zip"))
+        else:
+            chosen = _find(lambda n: "macOS" in n and n.lower().endswith(".zip"))
+
+        if not chosen and assets:
+            chosen = assets[0]
+        if not chosen:
+            return "", "", 0
+        return (
+            str(chosen.get("name") or ""),
+            str(chosen.get("browser_download_url") or ""),
+            int(chosen.get("size") or 0),
+        )
+
+    def check_for_update(self) -> Tuple[bool, str, Optional[UpdateInfo]]:
+        mode = detect_install_mode()
+        data: Optional[Dict[str, Any]] = None
+        last_err = ""
+
+        for trust_env in (True, False):
+            try:
+                with httpx.Client(
+                    timeout=6.0,
+                    trust_env=trust_env,
+                    follow_redirects=True,
+                    headers=self._headers,
+                ) as client:
+                    r = client.get(GITHUB_LATEST_API)
+                    if r.status_code == 200:
+                        data = r.json()
+                        break
+                    last_err = f"HTTP {r.status_code}"
+            except Exception as exc:
+                last_err = str(exc)
+
+        if not isinstance(data, dict):
+            return False, f"检查更新失败：{last_err or '无法连接 GitHub'}", None
+
+        tag = str(data.get("tag_name") or "").strip()
+        latest_ver = tag.lstrip("vV") or APP_VERSION
+        cur_tuple = parse_semver(APP_VERSION)
+        latest_tuple = parse_semver(latest_ver)
+        has_update = latest_tuple > cur_tuple
+
+        notes = str(data.get("body") or "").strip()
+        published = str(data.get("published_at") or "")[:10]
+        html_url = str(data.get("html_url") or GITHUB_RELEASES_URL)
+        assets = data.get("assets") or []
+        asset_name, asset_url, asset_size = self._select_asset(assets, mode)
+
+        info = UpdateInfo(
+            has_update=has_update,
+            latest_version=latest_ver,
+            current_version=APP_VERSION,
+            published_at=published,
+            release_notes=notes or format_builtin_changelog(),
+            html_url=html_url,
+            asset_name=asset_name,
+            asset_url=asset_url,
+            asset_size=asset_size,
+            install_mode=mode,
+        )
+        if has_update:
+            return True, f"发现新版本 v{latest_ver}（当前 v{APP_VERSION}）", info
+        return True, f"当前已是最新版本 v{APP_VERSION}", info
+
+    def download_and_stage(
+        self,
+        info: UpdateInfo,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> Tuple[bool, str, Optional[Path]]:
+        if not info.asset_url or not info.asset_name:
+            return False, "未找到适配当前系统的更新包，请前往 Releases 页面手动下载。", None
+
+        target_path = self.updates_dir / info.asset_name
+        part_path = self.updates_dir / f"{info.asset_name}.part"
+        candidate_urls = [
+            (info.asset_url, True),
+            (info.asset_url, False),
+            (f"https://ghfast.top/{info.asset_url}", False),
+        ]
+
+        last_err = ""
+        downloaded_ok = False
+        for url, trust_env in candidate_urls:
+            try:
+                if part_path.exists():
+                    part_path.unlink()
+                with httpx.Client(
+                    timeout=httpx.Timeout(12.0, read=60.0),
+                    trust_env=trust_env,
+                    follow_redirects=True,
+                    headers={"User-Agent": f"Type2English/{APP_VERSION}"},
+                ) as client:
+                    with client.stream("GET", url) as resp:
+                        if resp.status_code != 200:
+                            last_err = f"HTTP {resp.status_code}"
+                            continue
+                        total = int(resp.headers.get("content-length") or info.asset_size or 0)
+                        done = 0
+                        with open(part_path, "wb") as fh:
+                            for chunk in resp.iter_bytes(chunk_size=65536):
+                                if not chunk:
+                                    continue
+                                fh.write(chunk)
+                                done += len(chunk)
+                                if on_progress:
+                                    on_progress(done, total)
+
+                if not part_path.exists():
+                    continue
+                size_got = part_path.stat().st_size
+                if size_got < 1024 or (info.asset_size > 0 and size_got != info.asset_size):
+                    last_err = f"文件大小校验失败 ({size_got} / {info.asset_size})"
+                    continue
+
+                with open(part_path, "rb") as fh:
+                    magic = fh.read(4)
+                lower_name = info.asset_name.lower()
+                if lower_name.endswith(".exe") and not magic.startswith(b"MZ"):
+                    last_err = "安装包头校验失败（非有效 EXE）"
+                    continue
+                if lower_name.endswith(".zip") and magic != b"PK\x03\x04":
+                    last_err = "压缩包头校验失败（非有效 ZIP）"
+                    continue
+
+                if target_path.exists():
+                    target_path.unlink()
+                part_path.replace(target_path)
+                downloaded_ok = True
+                break
+            except Exception as exc:
+                last_err = str(exc)
+
+        if not downloaded_ok:
+            if part_path.exists():
+                try:
+                    part_path.unlink()
+                except Exception:
+                    pass
+            return False, f"下载更新包失败：{last_err or '网络异常'}", None
+
+        return True, f"下载完成：{info.asset_name}", target_path
+
+    @staticmethod
+    def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_root = dest_dir.resolve()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for member in zf.infolist():
+                rel = Path(member.filename)
+                if rel.is_absolute() or ".." in rel.parts:
+                    continue
+                out_path = (dest_root / rel).resolve()
+                if out_path != dest_root and not out_path.is_relative_to(dest_root):
+                    continue
+                zf.extract(member, dest_root)
+
+    def apply_staged_update(self, info: UpdateInfo, staged_path: Path) -> Tuple[bool, str]:
+        if not staged_path.exists():
+            return False, "找不到已下载的更新文件。"
+
+        mode = info.install_mode
+        if mode == "win_setup":
+            try:
+                creation = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+                    subprocess, "DETACHED_PROCESS", 0x00000008
+                )
+                subprocess.Popen(
+                    [str(staged_path), "--silent", "--no-shortcuts", f"--dir={EXE_DIR}"],
+                    cwd=str(staged_path.parent),
+                    creationflags=creation,
+                )
+                return True, "正在启动热更新安装程序，应用即将重启..."
+            except Exception as exc:
+                return False, f"启动更新安装程序失败：{exc}"
+
+        if mode == "win_portable":
+            try:
+                extract_dir = self.updates_dir / "extracted_portable"
+                self._safe_extract_zip(staged_path, extract_dir)
+                src_root = extract_dir / "Type2English"
+                if not (src_root / "Type2English.exe").exists():
+                    found = list(extract_dir.rglob("Type2English.exe"))
+                    if not found:
+                        return False, "便携更新包内未找到 Type2English.exe"
+                    src_root = found[0].parent
+
+                pid = os.getpid()
+                ps_script = self.updates_dir / "apply_portable.ps1"
+                target_exe = EXE_DIR / "Type2English.exe"
+                ps_content = f"""$ErrorActionPreference = 'SilentlyContinue'
+for ($i = 0; $i -lt 60; $i++) {{
+    if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+Start-Sleep -Milliseconds 300
+Copy-Item -Path "{src_root}\\*" -Destination "{EXE_DIR}" -Recurse -Force
+if (Test-Path "{target_exe}") {{
+    Start-Process -FilePath "{target_exe}" -WorkingDirectory "{EXE_DIR}"
+}}
+"""
+                ps_script.write_text(ps_content, encoding="utf-8")
+                creation = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+                    subprocess, "DETACHED_PROCESS", 0x00000008
+                )
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script)],
+                    cwd=str(self.updates_dir),
+                    creationflags=creation,
+                )
+                return True, "更新已就绪，正在平滑替换文件并重启..."
+            except Exception as exc:
+                return False, f"应用便携版热更新失败：{exc}"
+
+        # source_patch / mac_patch: cleanly replace code/assets over APP_DIR without touching .venv or data
+        try:
+            extract_dir = self.updates_dir / "extracted_src"
+            self._safe_extract_zip(staged_path, extract_dir)
+            src_root = extract_dir / "Type2English-macOS"
+            if not (src_root / "main.py").exists():
+                found = list(extract_dir.rglob("main.py"))
+                if not found:
+                    return False, "源码热更新包内未找到 main.py"
+                src_root = found[0].parent
+
+            for fname in ("main.py", "requirements.txt", "README.md"):
+                sp = src_root / fname
+                if sp.is_file():
+                    shutil.copy2(sp, APP_DIR / fname)
+
+            for dname in ("core", "ui", "assets", "installer", "scripts"):
+                sd = src_root / dname
+                if sd.is_dir():
+                    shutil.copytree(sd, APP_DIR / dname, dirs_exist_ok=True)
+
+            if sys.platform == "win32":
+                creation = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+                    subprocess, "DETACHED_PROCESS", 0x00000008
+                )
+                subprocess.Popen(
+                    [sys.executable, str(APP_DIR / "main.py")],
+                    cwd=str(APP_DIR),
+                    creationflags=creation,
+                )
+            else:
+                subprocess.Popen(
+                    [sys.executable, str(APP_DIR / "main.py")],
+                    cwd=str(APP_DIR),
+                    start_new_session=True,
+                )
+            return True, "热更新完成，正在重启应用..."
+        except Exception as exc:
+            return False, f"应用源码热更新失败：{exc}"

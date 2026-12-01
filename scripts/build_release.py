@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 BUILD_DIR = APP_ROOT / "build"
 DIST_DIR = APP_ROOT / "dist"
 APP_OUT_DIR = DIST_DIR / "Type2English"
@@ -109,7 +109,7 @@ def compile_uninstaller() -> None:
 
 
 def build_payload_and_setup() -> None:
-    print("[4/6] Packing payload.zip & compiling Type2English-Setup-v1.0.0-win64.exe...")
+    print(f"[4/6] Packing payload.zip & compiling Type2English-Setup-v{APP_VERSION}-win64.exe...")
     payload_zip = BUILD_DIR / "payload.zip"
     with zipfile.ZipFile(payload_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for p in sorted(APP_OUT_DIR.rglob("*")):
@@ -137,7 +137,7 @@ def build_payload_and_setup() -> None:
 
 
 def build_portable_zip() -> None:
-    print("[5/6] Building Type2English-Portable-v1.0.0-win64.zip...")
+    print(f"[5/6] Building Type2English-Portable-v{APP_VERSION}-win64.zip...")
     port_zip = DIST_DIR / f"Type2English-Portable-v{APP_VERSION}-win64.zip"
     with zipfile.ZipFile(port_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for p in sorted(APP_OUT_DIR.rglob("*")):
@@ -149,7 +149,7 @@ def build_portable_zip() -> None:
 
 
 def build_macos_zip() -> None:
-    print("[6/6] Building Type2English-v1.0.0-macOS.zip...")
+    print(f"[6/6] Building Type2English-v{APP_VERSION}-macOS.zip...")
     mac_zip = DIST_DIR / f"Type2English-v{APP_VERSION}-macOS.zip"
     prefix = "Type2English-macOS"
     tagger_dir = APP_ROOT / "data" / "nltk_data" / "taggers" / "averaged_perceptron_tagger_eng"

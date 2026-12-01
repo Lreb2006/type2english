@@ -10,7 +10,7 @@ SUPPORT_DIR="$HOME/Library/Application Support/Type2English"
 VENV_DIR="$SUPPORT_DIR/venv"
 
 echo "=================================================="
-echo "  敲敲英语 Type2English v1.0.0 — macOS 一键安装"
+echo "  敲敲英语 Type2English v1.1.0 — macOS 一键安装"
 echo "=================================================="
 
 PYTHON_BIN="$(command -v python3 || true)"
@@ -67,9 +67,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
     <key>CFBundleIdentifier</key>
     <string>com.lreb2006.type2english</string>
     <key>CFBundleVersion</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleExecutable</key>
     <string>Type2English</string>
     <key>CFBundleIconFile</key>

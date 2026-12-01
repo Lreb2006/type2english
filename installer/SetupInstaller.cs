@@ -15,7 +15,7 @@ namespace Type2EnglishSetup
     public sealed class SetupForm : Form
     {
         private const string AppDisplayName = "敲敲英语 Type2English";
-        private const string AppVersion = "1.0.0";
+        private const string AppVersion = "1.1.0";
 
         private TextBox _txtPath;
         private Button _btnBrowse;
@@ -393,7 +393,7 @@ namespace Type2EnglishSetup
                 {
                     if (key == null) return;
                     key.SetValue("DisplayName", "敲敲英语 Type2English");
-                    key.SetValue("DisplayVersion", "1.0.0");
+                    key.SetValue("DisplayVersion", "1.1.0");
                     key.SetValue("Publisher", "Lreb2006");
                     key.SetValue("DisplayIcon", icoPath);
                     key.SetValue("InstallLocation", targetDir);

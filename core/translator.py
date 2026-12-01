@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html as _html
 import json
 import re
 import threading
@@ -122,11 +123,20 @@ def inflect_replacement(original_surface: str, new_word: str, pos_tag: str = "")
 class Translator:
     """
     Fast persistent HTTP translator + online dictionary/synonym lookup:
-    - Persistent Google Translate GTX (default, ~360ms warm)
+    - Resilient multi-endpoint Google Translate waterfall (tw-ob -> clients5 -> dict-chrome-ex -> gtx)
+      with sticky endpoint memory, 120s 429 cooldown, and proxy-free Youdao mobile fallback
     - Optional Google Cloud Translation v2 API
     - Optional Gemini / Vertex Express / DeepSeek / OpenAI-compatible LLMs with 401/403 circuit breaker
     - Direct domestic Youdao jsonapi dictionary + synonyms (~190ms warm) with Datamuse fallback
     """
+
+    _GT_ENDPOINTS: Tuple[str, ...] = (
+        "googleapis_tw_ob",
+        "clients5_chrome_ex",
+        "googleapis_chrome_ex",
+        "googleapis_gtx",
+        "youdao_mobile",
+    )
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -134,17 +144,19 @@ class Translator:
         self._word_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._lock = threading.Lock()
         self._llm_disabled_for_key: Optional[str] = None
+        self._endpoint_cooldown_until: Dict[str, float] = {}
+        self._active_gt_ep: int = 0
 
         self._http = httpx.Client(
-            timeout=4.5,
+            timeout=3.8,
             trust_env=True,
-            headers={"User-Agent": "Mozilla/5.0"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             limits=httpx.Limits(max_keepalive_connections=6, max_connections=12, keepalive_expiry=180.0),
         )
         self._direct_http = httpx.Client(
             timeout=3.5,
             trust_env=False,
-            headers={"User-Agent": "Mozilla/5.0"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             limits=httpx.Limits(max_keepalive_connections=4, max_connections=8, keepalive_expiry=180.0),
         )
 
@@ -159,10 +171,13 @@ class Translator:
         """Pre-warm persistent TLS/keep-alive pools on startup so first translation is fast."""
         def _run() -> None:
             try:
-                self._http.get(
+                r = self._http.get(
                     "https://translate.googleapis.com/translate_a/single",
-                    params={"client": "gtx", "sl": "zh-CN", "tl": "en", "dt": "t", "q": "你好"},
+                    params={"client": "tw-ob", "sl": "zh-CN", "tl": "en", "dt": "t", "q": "你好"},
                 )
+                if r.status_code != 200:
+                    self._endpoint_cooldown_until["googleapis_tw_ob"] = time.monotonic() + 120.0
+                    self._active_gt_ep = 1
             except Exception:
                 pass
             try:
@@ -179,6 +194,7 @@ class Translator:
         with self._lock:
             self._cache.clear()
             self._llm_disabled_for_key = None
+            self._endpoint_cooldown_until.clear()
 
     def resolve_provider(self) -> str:
         prov = (self.config.api_provider or "google_gtx").strip().lower()
@@ -299,19 +315,113 @@ class Translator:
         url = (self.config.api_base_url or "").lower()
         return "127.0.0.1" in url or "localhost" in url
 
-    def _google_gtx_translate(self, text: str) -> str:
-        try:
+    def _query_gt_endpoint(self, ep_name: str, text: str, sl: str = "auto", tl: str = "en") -> Tuple[str, int]:
+        """Query a single free translation endpoint. Returns (translated_text, http_status)."""
+        if ep_name == "googleapis_tw_ob":
             r = self._http.get(
                 "https://translate.googleapis.com/translate_a/single",
-                params={"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text},
+                params={"client": "tw-ob", "sl": sl, "tl": tl, "dt": "t", "q": text},
             )
-            if r.status_code == 200:
-                arr = r.json()
-                res = "".join(seg[0] for seg in (arr[0] or []) if seg and seg[0]).strip()
-                if res:
-                    return res
-        except Exception:
-            pass
+            if r.status_code != 200:
+                return "", r.status_code
+            arr = r.json()
+            res = "".join(seg[0] for seg in (arr[0] or []) if seg and seg[0]).strip()
+            return res, 200
+
+        if ep_name == "clients5_chrome_ex":
+            r = self._http.get(
+                "https://clients5.google.com/translate_a/t",
+                params={"client": "dict-chrome-ex", "sl": sl, "tl": tl, "q": text},
+            )
+            if r.status_code != 200:
+                return "", r.status_code
+            arr = r.json()
+            res = ""
+            if isinstance(arr, list) and arr:
+                first = arr[0]
+                if isinstance(first, list):
+                    res = "".join(str(seg[0]) for seg in arr if isinstance(seg, list) and seg and seg[0]).strip()
+                elif isinstance(first, str):
+                    res = first.strip()
+            elif isinstance(arr, dict):
+                sents = arr.get("sentences") or []
+                res = "".join(str(s.get("trans", "")) for s in sents if isinstance(s, dict)).strip()
+            return res, 200
+
+        if ep_name == "googleapis_chrome_ex":
+            r = self._http.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "dict-chrome-ex", "sl": sl, "tl": tl, "dt": "t", "q": text},
+            )
+            if r.status_code != 200:
+                return "", r.status_code
+            arr = r.json()
+            res = "".join(seg[0] for seg in (arr[0] or []) if seg and seg[0]).strip()
+            return res, 200
+
+        if ep_name == "googleapis_gtx":
+            r = self._http.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": sl, "tl": tl, "dt": "t", "q": text},
+            )
+            if r.status_code != 200:
+                return "", r.status_code
+            arr = r.json()
+            res = "".join(seg[0] for seg in (arr[0] or []) if seg and seg[0]).strip()
+            return res, 200
+
+        if ep_name == "youdao_mobile":
+            yd_type = "AUTO" if tl == "en" else "EN2ZH_CN"
+            r = self._direct_http.post(
+                "https://m.youdao.com/translate",
+                data={"inputtext": text, "type": yd_type},
+                headers={"Referer": "https://m.youdao.com/translate"},
+            )
+            if r.status_code != 200:
+                return "", r.status_code
+            m = re.search(r'<ul id="translateResult">\s*<li>(.*?)</li>', r.text, re.S)
+            if not m:
+                return "", 200
+            raw = re.sub(r"<[^>]+>", "", m.group(1))
+            return _html.unescape(raw).strip(), 200
+
+        return "", 0
+
+    def _google_gtx_translate(self, text: str, sl: str = "auto", tl: str = "en") -> str:
+        """
+        Resilient multi-endpoint translator: tries healthy sticky Google endpoints first,
+        automatically handles 429/rate-limits with 120s per-endpoint cooldown,
+        and falls back to proxy-free domestic Youdao mobile translate.
+        """
+        n_eps = len(self._GT_ENDPOINTS)
+        with self._lock:
+            start_idx = self._active_gt_ep % n_eps
+            cooldowns = dict(self._endpoint_cooldown_until)
+
+        order = [(start_idx + offset) % n_eps for offset in range(n_eps)]
+        now = time.monotonic()
+
+        # Pass 1: respect active cooldowns; Pass 2: retry everything in case network recovered
+        for ignore_cooldown in (False, True):
+            for idx in order:
+                ep_name = self._GT_ENDPOINTS[idx]
+                if not ignore_cooldown and cooldowns.get(ep_name, 0.0) > now:
+                    continue
+                if ignore_cooldown and cooldowns.get(ep_name, 0.0) <= now:
+                    continue
+                try:
+                    out, status = self._query_gt_endpoint(ep_name, text, sl=sl, tl=tl)
+                    if out:
+                        with self._lock:
+                            self._active_gt_ep = idx
+                            self._endpoint_cooldown_until.pop(ep_name, None)
+                        return out
+                    cd_sec = 120.0 if status in (403, 429, 503) else 45.0
+                    with self._lock:
+                        self._endpoint_cooldown_until[ep_name] = time.monotonic() + cd_sec
+                except Exception:
+                    with self._lock:
+                        self._endpoint_cooldown_until[ep_name] = time.monotonic() + 60.0
         return ""
 
     def _google_cloud_v2_translate(self, text: str, key: str) -> str:
@@ -548,20 +658,9 @@ class Translator:
             except Exception:
                 pass
 
-        # 5. Last resort if defs empty (e.g. inflected word form): Google translate the single word
+        # 5. Last resort if defs empty (e.g. inflected word form): translate single word via resilient endpoints
         if not result["defs"]:
-            zh_single = ""
-            try:
-                r = self._http.get(
-                    "https://translate.googleapis.com/translate_a/single",
-                    params={"client": "gtx", "sl": "en", "tl": "zh-CN", "dt": "t", "q": clean},
-                    timeout=2.2,
-                )
-                if r.status_code == 200:
-                    arr = r.json()
-                    zh_single = "".join(seg[0] for seg in (arr[0] or []) if seg and seg[0]).strip()
-            except Exception:
-                pass
+            zh_single = self._google_gtx_translate(clean, sl="en", tl="zh-CN")
             if zh_single:
                 result["defs"] = [zh_single]
 
