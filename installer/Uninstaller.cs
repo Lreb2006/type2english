@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -61,36 +62,66 @@ namespace Type2EnglishSetup
             }
             catch { }
 
-            // Remove shortcuts
+            // Remove shortcuts only if they point inside installDir
             try
             {
                 string desktopLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
                     "敲敲英语 Type2English.lnk"
                 );
-                if (File.Exists(desktopLnk)) File.Delete(desktopLnk);
+                if (File.Exists(desktopLnk) && ShortcutPointsIntoDir(desktopLnk, installDir))
+                    File.Delete(desktopLnk);
 
                 string startMenuDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Programs),
                     "敲敲英语 Type2English"
                 );
-                if (Directory.Exists(startMenuDir)) Directory.Delete(startMenuDir, true);
+                if (Directory.Exists(startMenuDir))
+                {
+                    bool ownsStartMenu = false;
+                    foreach (string lnk in Directory.GetFiles(startMenuDir, "*.lnk"))
+                    {
+                        if (ShortcutPointsIntoDir(lnk, installDir))
+                        {
+                            ownsStartMenu = true;
+                            break;
+                        }
+                    }
+                    if (ownsStartMenu)
+                        Directory.Delete(startMenuDir, true);
+                }
             }
             catch { }
 
-            // Remove registry entries
+            // Remove registry entries only if they point to this installation
             try
             {
                 using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
-                    if (runKey != null) runKey.DeleteValue("Type2English", false);
+                    if (runKey != null)
+                    {
+                        string runVal = runKey.GetValue("Type2English") as string;
+                        string cleanRun = runVal == null ? "" : runVal.Trim().Trim('"');
+                        if (string.IsNullOrEmpty(cleanRun) || PathIsInsideDir(cleanRun, installDir))
+                            runKey.DeleteValue("Type2English", false);
+                    }
                 }
             }
             catch { }
 
             try
             {
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Type2English", false);
+                bool shouldDeleteUninstall = false;
+                using (RegistryKey uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Type2English", false))
+                {
+                    if (uKey != null)
+                    {
+                        string loc = uKey.GetValue("InstallLocation") as string;
+                        shouldDeleteUninstall = string.IsNullOrEmpty(loc) || PathsEqualOrInside(loc, installDir);
+                    }
+                }
+                if (shouldDeleteUninstall)
+                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Type2English", false);
             }
             catch { }
 
@@ -110,6 +141,71 @@ namespace Type2EnglishSetup
             if (!silent)
             {
                 MessageBox.Show("敲敲英语 Type2English 已成功卸载。", "卸载完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        private static bool PathIsInsideDir(string candidatePath, string dirPath)
+        {
+            if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(dirPath))
+                return false;
+            try
+            {
+                string fullCandidate = Path.GetFullPath(candidatePath.Trim());
+                string fullDir = Path.GetFullPath(dirPath.Trim()).TrimEnd('\\') + "\\";
+                return fullCandidate.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool PathsEqualOrInside(string candidatePath, string dirPath)
+        {
+            if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(dirPath))
+                return false;
+            try
+            {
+                string a = Path.GetFullPath(candidatePath.Trim()).TrimEnd('\\');
+                string b = Path.GetFullPath(dirPath.Trim()).TrimEnd('\\');
+                if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                return a.StartsWith(b + "\\", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool ShortcutPointsIntoDir(string lnkPath, string installDir)
+        {
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return false;
+                object shell = Activator.CreateInstance(shellType);
+                object shortcut = shellType.InvokeMember(
+                    "CreateShortcut",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    shell,
+                    new object[] { lnkPath }
+                );
+                if (shortcut == null) return false;
+                object targetObj = shortcut.GetType().InvokeMember(
+                    "TargetPath",
+                    BindingFlags.GetProperty,
+                    null,
+                    shortcut,
+                    null
+                );
+                string target = targetObj as string;
+                return PathIsInsideDir(target, installDir);
+            }
+            catch
+            {
+                return false;
             }
         }
     }
