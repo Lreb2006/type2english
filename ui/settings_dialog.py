@@ -272,7 +272,7 @@ class SettingsDialog(QDialog):
         self.chk_semi_hide = QCheckBox("小图标贴近屏幕边缘时自动半隐藏")
         self.chk_semi_hide.setChecked(self.config.edge_semi_hide)
 
-        self.chk_auto_tts = QCheckBox("输出英文译句后自动朗读")
+        self.chk_auto_tts = QCheckBox("确认断句后自动朗读完整英文")
         self.chk_auto_tts.setChecked(self.config.auto_tts)
 
         self.chk_grammar = QCheckBox("翻译后标记主谓宾定状补、从句与词组")

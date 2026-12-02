@@ -23,10 +23,10 @@ winmm = ctypes.windll.winmm if IS_WIN else None
 
 class TTSEngine:
     """
-    Fast cross-platform Microsoft Edge Neural TTS engine:
+    Cross-platform Microsoft Edge Neural TTS engine:
     - Persistent background asyncio event loop (zero per-call loop setup overhead)
-    - In-flight deduplication + local MP3 disk cache
-    - Background prefetch_async() so clicking 🔊 plays cached audio in <15ms
+    - In-flight deduplication + atomic local MP3 disk cache
+    - Sequence-gated playback so stale requests never overwrite newer speech
     - Windows: native Win32 winmm MCI playback | macOS: native /usr/bin/afplay playback
     """
 
@@ -36,6 +36,8 @@ class TTSEngine:
         self._stop_event = threading.Event()
         self._inflight_lock = threading.Lock()
         self._inflight: Dict[Path, threading.Event] = {}
+        self._seq_lock = threading.Lock()
+        self._play_seq = 0
         self._mac_proc: Optional[subprocess.Popen] = None
 
         self._async_loop = asyncio.new_event_loop()
@@ -60,25 +62,19 @@ class TTSEngine:
         clean = self._clean_tts_text(text)
         if not clean:
             return
+        with self._seq_lock:
+            self._play_seq += 1
+            seq = self._play_seq
         while not self._play_queue.empty():
             try:
                 self._play_queue.get_nowait()
             except queue.Empty:
                 break
-        self._play_queue.put((clean, self.config.tts_voice, self.config.tts_volume))
+        self._play_queue.put((seq, clean, self.config.tts_voice, self.config.tts_volume))
 
     def prefetch_async(self, text: str) -> None:
-        """Warm MP3 audio cache quietly in background right when translation arrives."""
-        clean = self._clean_tts_text(text)
-        if not clean:
-            return
-        voice = self.config.tts_voice
-        out_path = self.get_cache_path(clean, voice)
-        if out_path.exists() and out_path.stat().st_size > 256:
-            return
-        threading.Thread(
-            target=self.ensure_audio_file, args=(clean, voice), name="T2E-TTSPrefetch", daemon=True
-        ).start()
+        """No-op: background TTS preloading is disabled to prevent mid-translation audio glitches."""
+        return
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -127,18 +123,25 @@ class TTSEngine:
             wait_ev.wait(timeout=8.0)
             return out_path if (out_path.exists() and out_path.stat().st_size > 256) else None
 
+        tmp_path = out_path.with_suffix(".mp3.part")
         try:
             async def _gen() -> None:
                 comm = edge_tts.Communicate(clean, v, rate="+6%")
-                await comm.save(str(out_path))
+                await comm.save(str(tmp_path))
 
             fut = asyncio.run_coroutine_threadsafe(_gen(), self._async_loop)
             fut.result(timeout=8.0)
-            if out_path.exists() and out_path.stat().st_size > 256:
+            if tmp_path.exists() and tmp_path.stat().st_size > 256:
+                tmp_path.replace(out_path)
                 return out_path
         except Exception:
             pass
         finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
             with self._inflight_lock:
                 self._inflight.pop(out_path, None)
             wait_ev.set()
@@ -157,8 +160,12 @@ class TTSEngine:
             item = self._play_queue.get()
             if item is None or self._stop_event.is_set():
                 break
-            text, voice, volume = item
+            seq, text, voice, volume = item
             mp3_path = self.ensure_audio_file(text, voice)
+            with self._seq_lock:
+                latest_seq = self._play_seq
+            if seq != latest_seq:
+                continue
             if not mp3_path or not mp3_path.exists():
                 continue
 
@@ -188,4 +195,4 @@ class TTSEngine:
             self._mci(f"close {alias}")
 
 
-TupleItem = tuple[str, str, int]
+TupleItem = tuple[int, str, str, int]

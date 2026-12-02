@@ -342,6 +342,8 @@ class Type2EnglishApp:
             sid = int(row.get("id") or 0)
             self.card.set_history(self.store.list_recent(50))
             self.card.mark_current_committed(sentence_id=sid)
+            if self.config.auto_tts:
+                self.tts.speak(cur_eng, force=False)
             return
 
         self._commit_in_flight_source = clean
@@ -405,10 +407,8 @@ class Type2EnglishApp:
 
         self.card.on_translation_ready(source, english, is_committed=is_committed, sentence_id=sid)
 
-        if self.config.auto_tts:
+        if self.config.auto_tts and is_committed:
             self.tts.speak(english, force=False)
-        else:
-            self.tts.prefetch_async(english)
 
     def _lookup_word_async(self, req_id: int, word: str) -> None:
         def _worker() -> None:
