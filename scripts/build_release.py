@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -177,6 +178,45 @@ def build_macos_zip() -> None:
     print(f"  macOS bundle zip: {mac_zip} ({mac_zip.stat().st_size / (1024*1024):.1f} MB)")
 
 
+def write_latest_manifest() -> None:
+    """Refresh latest.json so clients check updates via CDN/raw without GitHub API 403 limits."""
+    from core.updater import BUILTIN_CHANGELOG, GITHUB_REPO
+
+    tag = f"v{APP_VERSION}"
+    top = BUILTIN_CHANGELOG[0] if BUILTIN_CHANGELOG else {}
+    notes_lines = [f"{tag} ({top.get('date', '')}) — {top.get('title', '')}"]
+    for item in top.get("items") or []:
+        notes_lines.append(f"  • {item}")
+
+    asset_names = (
+        f"Type2English-Setup-v{APP_VERSION}-win64.exe",
+        f"Type2English-Portable-v{APP_VERSION}-win64.zip",
+        f"Type2English-v{APP_VERSION}-macOS.zip",
+    )
+    assets = []
+    for name in asset_names:
+        fp = DIST_DIR / name
+        assets.append(
+            {
+                "name": name,
+                "browser_download_url": f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{name}",
+                "size": fp.stat().st_size if fp.exists() else 0,
+            }
+        )
+
+    manifest = {
+        "version": APP_VERSION,
+        "tag_name": tag,
+        "published_at": str(top.get("date") or ""),
+        "html_url": f"https://github.com/{GITHUB_REPO}/releases/tag/{tag}",
+        "release_notes": "\n".join(notes_lines),
+        "assets": assets,
+    }
+    out_file = APP_ROOT / "latest.json"
+    out_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"  Updated manifest: {out_file}")
+
+
 def main() -> None:
     ensure_prerequisites()
     run_pyinstaller()
@@ -184,6 +224,7 @@ def main() -> None:
     build_payload_and_setup()
     build_portable_zip()
     build_macos_zip()
+    write_latest_manifest()
     print("RELEASE BUILD COMPLETE!")
 
 

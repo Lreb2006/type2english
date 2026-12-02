@@ -18,6 +18,9 @@ GITHUB_REPO = "Lreb2006/type2english"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RAW_LATEST_MANIFEST_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/latest.json"
+CDN_LATEST_MANIFEST_URL = f"https://cdn.jsdelivr.net/gh/{GITHUB_REPO}@main/latest.json"
+GITHUB_WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 BUILTIN_CHANGELOG: List[Dict[str, Any]] = [
     {
@@ -144,48 +147,102 @@ class AppUpdater:
             int(chosen.get("size") or 0),
         )
 
-    def check_for_update(self) -> Tuple[bool, str, Optional[UpdateInfo]]:
-        mode = detect_install_mode()
-        data: Optional[Dict[str, Any]] = None
-        last_err = ""
+    @staticmethod
+    def _build_default_assets(tag: str) -> List[Dict[str, Any]]:
+        ver = tag.lstrip("vV")
+        names = (
+            f"Type2English-Setup-v{ver}-win64.exe",
+            f"Type2English-Portable-v{ver}-win64.zip",
+            f"Type2English-v{ver}-macOS.zip",
+        )
+        return [
+            {
+                "name": name,
+                "browser_download_url": f"{GITHUB_RELEASES_URL}/download/{tag}/{name}",
+                "size": 0,
+            }
+            for name in names
+        ]
 
-        for trust_env in (True, False):
-            try:
-                with httpx.Client(
-                    timeout=6.0,
-                    trust_env=trust_env,
-                    follow_redirects=True,
-                    headers=self._headers,
-                ) as client:
-                    r = client.get(GITHUB_LATEST_API)
-                    if r.status_code == 200:
-                        data = r.json()
-                        break
-                    last_err = f"HTTP {r.status_code}"
-            except Exception as exc:
-                last_err = str(exc)
+    @staticmethod
+    def _fetch_json(url: str, headers: Dict[str, str], trust_env: bool) -> Tuple[Optional[Dict[str, Any]], str]:
+        try:
+            with httpx.Client(
+                timeout=5.5,
+                trust_env=trust_env,
+                follow_redirects=True,
+                headers=headers,
+            ) as client:
+                r = client.get(url)
+                if r.status_code == 200:
+                    payload = r.json()
+                    if isinstance(payload, dict):
+                        return payload, ""
+                    return None, "响应格式无效"
+                return None, f"HTTP {r.status_code}"
+        except Exception as exc:
+            return None, str(exc)
+
+    def _query_latest_metadata(self) -> Tuple[Optional[Dict[str, Any]], str]:
+        """
+        Zero-403 4-tier metadata waterfall:
+        1) raw.githubusercontent.com/.../latest.json
+        2) cdn.jsdelivr.net/gh/.../latest.json (proxy-free CDN)
+        3) github.com/.../releases/latest (Accept: application/json, never hits api.github.com quota)
+        4) api.github.com/.../releases/latest (last-resort fallback)
+        """
+        ua = {"User-Agent": f"Type2English/{APP_VERSION}", "Cache-Control": "no-cache"}
+        attempts = [
+            (RAW_LATEST_MANIFEST_URL, ua, (True, False)),
+            (CDN_LATEST_MANIFEST_URL, ua, (False, True)),
+            (GITHUB_WEB_LATEST_URL, {**ua, "Accept": "application/json"}, (True, False)),
+            (GITHUB_LATEST_API, self._headers, (True, False)),
+        ]
+        last_err = ""
+        for url, hdrs, env_modes in attempts:
+            for trust_env in env_modes:
+                payload, err = self._fetch_json(url, hdrs, trust_env)
+                if payload and (payload.get("tag_name") or payload.get("version")):
+                    return payload, ""
+                if err:
+                    last_err = err
+        return None, last_err
+
+    def check_for_update(self, current_version: Optional[str] = None) -> Tuple[bool, str, Optional[UpdateInfo]]:
+        mode = detect_install_mode()
+        cur_ver = (current_version or APP_VERSION).strip()
+        data, last_err = self._query_latest_metadata()
 
         if not isinstance(data, dict):
-            return False, f"检查更新失败：{last_err or '无法连接 GitHub'}", None
+            return False, f"检查更新失败：{last_err or '无法连接更新服务器'}", None
 
-        tag = str(data.get("tag_name") or "").strip()
-        latest_ver = tag.lstrip("vV") or APP_VERSION
-        cur_tuple = parse_semver(APP_VERSION)
+        raw_tag = str(data.get("tag_name") or data.get("version") or "").strip()
+        latest_ver = raw_tag.lstrip("vV") or cur_ver
+        tag = f"v{latest_ver}"
+        cur_tuple = parse_semver(cur_ver)
         latest_tuple = parse_semver(latest_ver)
         has_update = latest_tuple > cur_tuple
 
-        notes = str(data.get("body") or "").strip()
+        notes = str(data.get("release_notes") or data.get("body") or "").strip()
         published = str(data.get("published_at") or "")[:10]
-        html_url = str(data.get("html_url") or GITHUB_RELEASES_URL)
-        assets = data.get("assets") or []
+        html_url = str(data.get("html_url") or f"{GITHUB_RELEASES_URL}/tag/{tag}")
+        assets = data.get("assets") or self._build_default_assets(tag)
         asset_name, asset_url, asset_size = self._select_asset(assets, mode)
+
+        if not notes and latest_ver == APP_VERSION:
+            notes = format_builtin_changelog()
+        elif not notes:
+            notes = (
+                f"检测到 GitHub 最新版本 {tag}，点击上方链接查看完整发布说明，或直接点击下方一键热更新。\n\n"
+                + format_builtin_changelog()
+            )
 
         info = UpdateInfo(
             has_update=has_update,
             latest_version=latest_ver,
-            current_version=APP_VERSION,
+            current_version=cur_ver,
             published_at=published,
-            release_notes=notes or format_builtin_changelog(),
+            release_notes=notes,
             html_url=html_url,
             asset_name=asset_name,
             asset_url=asset_url,
@@ -193,8 +250,8 @@ class AppUpdater:
             install_mode=mode,
         )
         if has_update:
-            return True, f"发现新版本 v{latest_ver}（当前 v{APP_VERSION}）", info
-        return True, f"当前已是最新版本 v{APP_VERSION}", info
+            return True, f"发现新版本 v{latest_ver}（当前 v{cur_ver}）", info
+        return True, f"当前已是最新版本 v{cur_ver}", info
 
     def download_and_stage(
         self,
