@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 EXE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else BUNDLE_DIR

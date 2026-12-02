@@ -21,6 +21,16 @@ GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest
 
 BUILTIN_CHANGELOG: List[Dict[str, Any]] = [
     {
+        "version": "v1.1.1",
+        "date": "2026-12-02",
+        "title": "关闭 TTS 预加载与修复音频杂音问题",
+        "items": [
+            "[优化] 彻底关闭翻译过程中的后台 TTS 语音预加载（prefetch_async），避免尚未翻译完成时提前拉取产生异常声音。",
+            "[优化] 自动朗读严格限定在「确认断句」完成后触发，不再对停顿中间态自动朗读；点击顶栏 🔊 仍可随时按需朗读。",
+            "[修复] TTS 音频缓存改为 .mp3.part 原子写入与播放序号（_play_seq）校验，防止中断写入或过期请求产生杂音。",
+        ],
+    },
+    {
         "version": "v1.1.0",
         "date": "2026-12-01",
         "title": "翻译防限流容灾、断句热键底层修复与内置热更新",

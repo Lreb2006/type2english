@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-# Run on macOS to package a standalone Type2English.app and Type2English-v1.1.0-macOS.dmg
+# Run on macOS to package a standalone Type2English.app and Type2English-v1.1.1-macOS.dmg
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -19,5 +19,5 @@ pyinstaller --windowed --noconfirm --clean \
     --exclude-module pandas --exclude-module matplotlib --exclude-module tkinter \
     main.py
 
-hdiutil create -volname "Type2English" -srcfolder "dist/Type2English.app" -ov -format UDZO "dist/Type2English-v1.1.0-macOS.dmg"
-echo "Built dist/Type2English-v1.1.0-macOS.dmg"
+hdiutil create -volname "Type2English" -srcfolder "dist/Type2English.app" -ov -format UDZO "dist/Type2English-v1.1.1-macOS.dmg"
+echo "Built dist/Type2English-v1.1.1-macOS.dmg"

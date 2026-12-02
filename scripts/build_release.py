@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 BUILD_DIR = APP_ROOT / "build"
 DIST_DIR = APP_ROOT / "dist"
 APP_OUT_DIR = DIST_DIR / "Type2English"

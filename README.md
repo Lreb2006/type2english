@@ -12,9 +12,9 @@ Windows 极简亚克力白色磨砂毛玻璃实时打字翻译与语法伴侣—
 
 | 平台 | 推荐安装包 | 说明 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (推荐)** | `Type2English-Setup-v1.1.0-win64.exe` | 图形化向导一键安装，自动创建桌面快捷方式与开始菜单（支持内置卸载、开机自启与一键热更新） |
-| **Windows 绿色免安装版** | `Type2English-Portable-v1.1.0-win64.zip` | 解压即用（数据与配置保存在当前目录 `data/`，支持应用内热更新） |
-| **macOS (Apple Silicon / Intel)** | `Type2English-v1.1.0-macOS.zip` | 解压后双击运行 `双击安装_Mac.command`，自动在 `~/Applications/` 生成应用并支持热更新 |
+| **Windows 10/11 (推荐)** | `Type2English-Setup-v1.1.1-win64.exe` | 图形化向导一键安装，自动创建桌面快捷方式与开始菜单（支持内置卸载、开机自启与一键热更新） |
+| **Windows 绿色免安装版** | `Type2English-Portable-v1.1.1-win64.zip` | 解压即用（数据与配置保存在当前目录 `data/`，支持应用内热更新） |
+| **macOS (Apple Silicon / Intel)** | `Type2English-v1.1.1-macOS.zip` | 解压后双击运行 `双击安装_Mac.command`，自动在 `~/Applications/` 生成应用并支持热更新 |
 
 > **提示**：macOS 首次使用全局输入监听时，请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 `敲敲英语` / `Python`。
 
@@ -59,7 +59,7 @@ Windows 极简亚克力白色磨砂毛玻璃实时打字翻译与语法伴侣—
   3. 设置支持选择 **「自动 + 手动断句」** 或 **「仅手动断句（只按快捷键 `Alt+Z` 或「断句」按钮）」**；确认后**当前句与语法拆解会一直停留在窗口中**直到你开始敲下一句。
 - **跨平台支持（Windows + macOS）**：Windows 下调用 Win11 原生 DWM Acrylic 毛玻璃 + UIA + winmm 朗读；macOS 下原生适配 Quartz 键盘监听 / `AXUIElement` 辅助功能读词 / Vibrancy 磨砂视效与 `afplay` 朗读。
 - **语法可视化与词典联动**：内置本地 NLTK 词性标注 + 句法规则（耗时 `<2ms`，零额度消耗）；点击单词在线直连有道词典接口 + Datamuse 获取音标、中文释义与同近义词。
-- **Edge-TTS 极速预加载与 Anki 制卡**：译文就绪即后台静默预缓存 MP3，点击朗读毫秒级响应；顶栏一键收藏到 Anki（配合 AnkiConnect 插件 `2055492159`，未打开 Anki 时暂存本地 SQLite 同步队列）。
+- **Edge-TTS 按需/断句后朗读与 Anki 制卡**：支持点击顶栏 🔊 按需朗读（或开启「确认断句后自动朗读完整英文」），采用原子缓存与序号防串音保护；顶栏一键收藏到 Anki（配合 AnkiConnect 插件 `2055492159`，未打开 Anki 时暂存本地 SQLite 同步队列）。
 
 ---
 
