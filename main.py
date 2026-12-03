@@ -129,6 +129,8 @@ class AsyncSignals(QObject):
     pauseTranslate = Signal(str)
     sentenceCommitted = Signal(str)
     hotkeyCommit = Signal()
+    permissionState = Signal(bool, str)
+    captureHint = Signal(str)
     translationResult = Signal(int, str, str, bool)
     wordLookupResult = Signal(int, object)
     ankiSaved = Signal(bool, str)
@@ -181,6 +183,8 @@ class Type2EnglishApp:
             get_commit_mode=lambda: self.config.commit_mode,
             get_commit_hotkey=lambda: self.config.commit_hotkey,
             on_hotkey_commit=self.sig.hotkeyCommit.emit,
+            on_permission_state=self.sig.permissionState.emit,
+            on_capture_hint=self.sig.captureHint.emit,
         )
         self.sniffer.paused = self.config.paused
 
@@ -200,6 +204,8 @@ class Type2EnglishApp:
         self.sig.pauseTranslate.connect(self._on_pause_translate)
         self.sig.sentenceCommitted.connect(self._on_sentence_committed)
         self.sig.hotkeyCommit.connect(self._on_global_commit_hotkey)
+        self.sig.permissionState.connect(self._on_permission_state)
+        self.sig.captureHint.connect(self._on_capture_hint)
 
         self.sig.translationResult.connect(self._on_translation_result)
         self.sig.wordLookupResult.connect(self._on_word_lookup_result)
@@ -228,6 +234,26 @@ class Type2EnglishApp:
         self.card.toggleGrammarRequested.connect(self._set_show_grammar)
         self.card.wordLookupRequested.connect(self._lookup_word_async)
         self.card.sentenceEdited.connect(self._on_sentence_edited)
+        self.card.openPermissionSettingsRequested.connect(self._open_mac_accessibility_settings)
+
+    def _on_permission_state(self, trusted: bool, detail: str) -> None:
+        self.card.set_permission_state(trusted, detail)
+
+    def _on_capture_hint(self, hint: str) -> None:
+        if self.orb.isVisible():
+            self.orb.hide()
+        if not self.card.isVisible():
+            self.card.place_smartly(self.config.card_x, self.config.card_y, self.config.card_docked_edge)
+        self.card.show_capture_hint(hint)
+
+    def _open_mac_accessibility_settings(self) -> None:
+        if IS_MAC:
+            try:
+                subprocess.Popen(
+                    ["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]
+                )
+            except Exception:
+                pass
 
     def _setup_tray(self) -> None:
         icon = create_tray_icon(self.config.paused)
@@ -252,6 +278,11 @@ class Type2EnglishApp:
         act_about = QAction(f"关于与更新 (v{APP_VERSION})...", menu)
         act_about.triggered.connect(lambda: self.open_settings("about"))
         menu.addAction(act_about)
+
+        if IS_MAC:
+            act_perm = QAction("辅助功能权限设置...", menu)
+            act_perm.triggered.connect(self._open_mac_accessibility_settings)
+            menu.addAction(act_perm)
 
         menu.addSeparator()
         act_quit = QAction("退出", menu)
@@ -681,6 +712,103 @@ def _terminate_older_instances() -> None:
         pass
 
 
+def _run_self_check(app: QApplication, include_online: bool = False) -> int:
+    """Deterministic verification entrypoint for frozen release bundles and clean runners."""
+    import json
+    import certifi
+    from core.config import IS_FROZEN
+    from core.grammar_analyzer import _get_tagger, analyze_sentence
+    from core.input_sniffer import (
+        SentenceStateMachine,
+        is_mac_ax_password_field,
+        is_process_ignored,
+        matches_mac_hotkey,
+        matches_win_hotkey,
+    )
+    from ui.icons import get_icon
+
+    errors: list[str] = []
+
+    cert_path = certifi.where()
+    if not os.path.exists(cert_path):
+        errors.append(f"certifi CA missing: {cert_path}")
+
+    tagger = _get_tagger()
+    if tagger is None:
+        errors.append("NLTK PerceptronTagger failed to load offline")
+    else:
+        analysis = analyze_sentence("When users type in Chinese, it translates the sentence into English.")
+        if not analysis.chunks or not analysis.clauses:
+            errors.append("Grammar analyzer produced empty chunks/clauses")
+
+    if not is_process_ignored("1Password.app", ["1password.exe"], "1Password"):
+        errors.append("is_process_ignored failed .app/.exe normalization")
+    if not is_mac_ax_password_field("AXTextField", "AXSecureTextField", False):
+        errors.append("is_mac_ax_password_field failed AXSecureTextField")
+    if not matches_win_hotkey("Alt+Z", False, True, False, False, 0x5A):
+        errors.append("matches_win_hotkey failed Alt+Z")
+    if not matches_mac_hotkey("Alt+Z", False, True, False, False, 6):
+        errors.append("matches_mac_hotkey failed Option+Z")
+
+    sm = SentenceStateMachine(pause_delay_sec=0.45)
+    live, _, _ = sm.update(1.0, "你好世界")
+    _, _, committed = sm.update(1.2, "你好世界", manual_commit=True)
+    if live != "你好世界" or committed != "你好世界":
+        errors.append(f"SentenceStateMachine failed: live={live!r}, committed={committed!r}")
+
+    if IS_WIN:
+        try:
+            import uiautomation as auto
+
+            with auto.UIAutomationInitializerInThread():
+                root = auto.GetRootControl()
+                if not root:
+                    errors.append("UIA GetRootControl returned None")
+        except Exception as exc:
+            errors.append(f"UIA failed: {exc}")
+
+    ico_pm = get_icon("speaker", "#475569", 16)
+    if ico_pm.isNull():
+        errors.append("SVG icon render failed")
+
+    ctrl = Type2EnglishApp(app)
+    if not ctrl.card or not ctrl.orb:
+        errors.append("UI windows failed to initialize")
+
+    online_info: Dict[str, str] = {}
+    if include_online:
+        eng, engine = ctrl.translator.translate("今天天气真好")
+        if not eng:
+            errors.append("Online translation returned empty string")
+        else:
+            online_info["translated"] = eng
+            online_info["engine"] = engine
+        mp3_path = ctrl.tts.ensure_audio_file(eng or "The weather is nice today.")
+        if not mp3_path or not mp3_path.exists():
+            errors.append("TTS ensure_audio_file failed")
+        else:
+            online_info["tts_bytes"] = str(mp3_path.stat().st_size)
+
+    ctrl.sniffer.stop()
+    ctrl.tts.stop()
+    ctrl.translator.close()
+    ctrl.tray.hide()
+    ctrl.orb.close()
+    ctrl.card.close()
+
+    summary = {
+        "version": APP_VERSION,
+        "frozen": IS_FROZEN,
+        "data_dir": str(DATA_DIR),
+        "tagger_loaded": tagger is not None,
+        "certifi": cert_path,
+        **online_info,
+        "errors": errors,
+    }
+    print(("SELF_CHECK_OK " if not errors else "SELF_CHECK_FAIL ") + json.dumps(summary, ensure_ascii=False), flush=True)
+    return 0 if not errors else 1
+
+
 def main() -> None:
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -695,6 +823,9 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+
+    if "--self-check" in sys.argv:
+        sys.exit(_run_self_check(app, include_online=("--online" in sys.argv)))
 
     smoke_test = "--smoke-test" in sys.argv
     mutex = None

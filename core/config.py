@@ -2,24 +2,30 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 EXE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else BUNDLE_DIR
 APP_DIR = BUNDLE_DIR
 
-if IS_FROZEN and not (EXE_DIR / "portable.flag").exists():
+if (EXE_DIR / "portable.flag").exists():
+    DATA_DIR = EXE_DIR / "data"
+elif IS_FROZEN:
     if sys.platform == "win32":
         DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Type2English" / "data"
     elif sys.platform == "darwin":
         DATA_DIR = Path.home() / "Library" / "Application Support" / "Type2English" / "data"
     else:
         DATA_DIR = Path.home() / ".local" / "share" / "Type2English" / "data"
+elif sys.platform == "darwin" and not (BUNDLE_DIR / ".git").exists():
+    # Installed macOS source bundle stores user state outside app/ so updates keep config & history
+    DATA_DIR = Path.home() / "Library" / "Application Support" / "Type2English" / "data"
 else:
     DATA_DIR = EXE_DIR / "data"
 
@@ -29,6 +35,25 @@ HISTORY_DB_PATH = DATA_DIR / "history.db"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _migrate_legacy_mac_data() -> None:
+    if sys.platform != "darwin":
+        return
+    legacy_dir = Path.home() / "Library" / "Application Support" / "Type2English" / "app" / "data"
+    if not legacy_dir.is_dir() or legacy_dir.resolve() == DATA_DIR.resolve():
+        return
+    for fname in ("config.json", "history.db"):
+        src = legacy_dir / fname
+        dst = DATA_DIR / fname
+        if src.is_file() and not dst.exists():
+            try:
+                shutil.copy2(src, dst)
+            except Exception:
+                pass
+
+
+_migrate_legacy_mac_data()
 
 DEFAULT_AQ_KEY = ""
 

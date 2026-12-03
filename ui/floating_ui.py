@@ -1133,6 +1133,7 @@ class FrostedTranslateCard(QWidget):
     toggleGrammarRequested = Signal(bool)
     wordLookupRequested = Signal(int, str)
     sentenceEdited = Signal(int, str)
+    openPermissionSettingsRequested = Signal()
 
     SHADOW_PAD = 0
     CARD_BODY_WIDTH = 440
@@ -1382,6 +1383,30 @@ class FrostedTranslateCard(QWidget):
         self.lbl_chinese.hide()
         text_col.addWidget(self.lbl_chinese)
 
+        self.btn_perm_fix = QPushButton("前往开启「辅助功能」权限")
+        self.btn_perm_fix.setFixedHeight(26)
+        self.btn_perm_fix.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_perm_fix.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: rgba(217, 119, 6, 22);
+                border: 1px solid rgba(217, 119, 6, 70);
+                border-radius: 7px;
+                padding: 2px 10px;
+                color: #92400E;
+                font-family: {SANS_FONT_STACK};
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background: rgba(217, 119, 6, 36);
+            }}
+            """
+        )
+        self.btn_perm_fix.clicked.connect(self.openPermissionSettingsRequested.emit)
+        self.btn_perm_fix.hide()
+        text_col.addWidget(self.btn_perm_fix, 0, Qt.AlignmentFlag.AlignLeft)
+
         active_row.addLayout(text_col, 1)
 
         self.breathing_dot = BreathingDotWidget()
@@ -1620,6 +1645,46 @@ class FrostedTranslateCard(QWidget):
         self._recompute_dynamic_height()
         self._ensure_visible_and_reset_timer()
 
+    def show_capture_hint(self, hint: str) -> None:
+        """Show non-intrusive guidance when target app disables Accessibility/UIA text exposure."""
+        self._untuck_from_edge()
+        self.word_drawer.hide()
+        self.grammar_box.hide()
+        self.btn_perm_fix.hide()
+        self.lbl_chinese.setText(hint)
+        self.lbl_chinese.show()
+        self.word_flow.set_placeholder("当前应用未开放文本读取接口", muted=False)
+        self.breathing_dot.set_breathing(False)
+        self._set_base_status("需开启辅助功能")
+        self._recompute_dynamic_height()
+        self._ensure_visible_and_reset_timer()
+
+    def set_permission_state(self, trusted: bool, detail: str = "") -> None:
+        """Display macOS Accessibility permission guidance and auto-recover UI when granted."""
+        if not trusted:
+            self._untuck_from_edge()
+            self.word_drawer.hide()
+            self.grammar_box.hide()
+            self.lbl_chinese.setText(
+                "请在「系统设置 → 隐私与安全性 → 辅助功能」中勾选敲敲英语（Type2English），开启后会自动恢复监听。"
+            )
+            self.lbl_chinese.show()
+            self.word_flow.set_placeholder(detail or "缺少 macOS「辅助功能」权限", muted=False)
+            self.btn_perm_fix.show()
+            self.breathing_dot.set_breathing(False)
+            self._set_base_status("需开启权限")
+            self._recompute_dynamic_height()
+            self.prepare_and_show()
+        else:
+            was_missing = self.btn_perm_fix.isVisible()
+            self.btn_perm_fix.hide()
+            if was_missing:
+                self.lbl_chinese.hide()
+                self.set_idle_message("辅助功能权限已开启，开始打字将同步显示英文")
+                self._set_base_status("监听已恢复")
+                self._recompute_dynamic_height()
+                self._restart_auto_hide()
+
     def on_word_lookup_ready(self, req_id: int, data: Dict[str, Any]) -> None:
         if req_id != self._word_req_seq or not self.word_drawer.isVisible():
             return
@@ -1679,6 +1744,8 @@ class FrostedTranslateCard(QWidget):
             zh_h = max(17, zh_rect.height() + 4) + 4
             self.lbl_chinese.setFixedHeight(max(17, zh_rect.height() + 4))
 
+        perm_h = 30 if self.btn_perm_fix.isVisible() else 0
+
         gram_h = 0
         if self.grammar_box.isVisible() and self.grammar_box.computed_height() > 0:
             gram_h = self.grammar_box.computed_height() + 8
@@ -1687,7 +1754,9 @@ class FrostedTranslateCard(QWidget):
         if self.word_drawer.isVisible() and self.word_drawer.computed_height() > 0:
             drawer_h = self.word_drawer.computed_height() + 8
 
-        desired_body_h = 12 + 14 + top_h + 8 + 2 + en_h + zh_h + gram_h + drawer_h + (hist_h + 18 if hist_h else 0)
+        desired_body_h = (
+            12 + 14 + top_h + 8 + 2 + en_h + zh_h + perm_h + gram_h + drawer_h + (hist_h + 18 if hist_h else 0)
+        )
         body_h = max(self.MIN_BODY_HEIGHT, min(self.MAX_BODY_HEIGHT, desired_body_h))
         new_h = body_h + self.SHADOW_PAD * 2
         old_h = self.height()

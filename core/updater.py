@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -23,6 +24,19 @@ CDN_LATEST_MANIFEST_URL = f"https://cdn.jsdelivr.net/gh/{GITHUB_REPO}@main/lates
 GITHUB_WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 BUILTIN_CHANGELOG: List[Dict[str, Any]] = [
+    {
+        "version": "v1.2.0",
+        "date": "2026-12-02",
+        "title": "瘦身纯净构建（移除 Anaconda 依赖）与 macOS 全流程适配",
+        "items": [
+            "[优化] Windows 发行构建切换至纯净 CPython 3.12 + PySide6-Essentials 隔离环境，配合自定义 NLTK hook 消除全部开发机 Anaconda 无关依赖，安装包大幅瘦身。",
+            "[修复] 修复 macOS 源码安装脚本对 ZIP 根目录与仓库 installer/ 布局的路径识别，支持中文及含空格路径。",
+            "[新增] macOS 新增独立 .app / .dmg 构建流程（含 Apple Developer ID 签名、Hardened Runtime、公证与 stapling 验证步骤），普通用户无需配置 Python 环境。",
+            "[修复] 补齐 macOS 前台应用排除（ignored_processes）、AXSubrole/IsSecureEventInputEnabled 密码框拦截、辅助功能权限缺失引导与自动恢复、以及 arm64/x86_64 Objective-C ABI 兼容。",
+            "[优化] 更新器兼容架构区分与 DMG 引导升级，严禁直接篡改已签名 macOS .app 内部文件，同时完整保留用户配置与历史记录。",
+            "[修复] 增强思源笔记等 Electron / Chromium 长文档编辑器适配（新增 WM_GETOBJECT 唤醒、TextPattern2/行级/光标窗口回退、零宽字符清理，以及思源未开辅助功能时的清晰引导提示）。",
+        ],
+    },
     {
         "version": "v1.1.1",
         "date": "2026-12-02",
@@ -67,13 +81,37 @@ def parse_semver(ver: str) -> Tuple[int, int, int]:
     return nums[0], nums[1], nums[2]
 
 
-def detect_install_mode() -> str:
-    if IS_FROZEN:
-        if sys.platform == "win32":
-            return "win_portable" if (EXE_DIR / "portable.flag").exists() else "win_setup"
-        return "mac_patch"
-    if sys.platform == "darwin":
-        return "mac_patch"
+def _norm_mac_arch(machine_str: str = "") -> str:
+    m = (machine_str or platform.machine() or "").strip().lower()
+    if m in ("arm64", "aarch64"):
+        return "arm64"
+    return "x86_64"
+
+
+def detect_install_mode(
+    *,
+    is_frozen: Optional[bool] = None,
+    platform_str: Optional[str] = None,
+    machine_str: Optional[str] = None,
+    exe_dir: Optional[Path] = None,
+    app_dir: Optional[Path] = None,
+) -> str:
+    frozen = IS_FROZEN if is_frozen is None else bool(is_frozen)
+    plat = platform_str or sys.platform
+    ed = exe_dir or EXE_DIR
+    ad = app_dir or APP_DIR
+
+    if frozen:
+        if plat == "win32":
+            return "win_portable" if (ed / "portable.flag").exists() else "win_setup"
+        if plat == "darwin":
+            return f"mac_dmg_{_norm_mac_arch(machine_str or '')}"
+        return "source_patch"
+    if plat == "darwin":
+        arch = _norm_mac_arch(machine_str or "")
+        # Legacy v1.1.1 macOS users ran source mode inside Application Support/Type2English/app
+        if "application support/type2english/app" in ad.as_posix().lower() and not (ad / ".git").exists():
+            return f"mac_legacy_{arch}"
     return "source_patch"
 
 
@@ -81,8 +119,11 @@ def install_mode_label(mode: str) -> str:
     return {
         "win_setup": "Windows 安装版 (热更新包)",
         "win_portable": "Windows 绿色便携版 (热更新覆盖)",
-        "source_patch": "Windows 源码版 (轻量热更新包)",
-        "mac_patch": "macOS 版 (轻量热更新包)",
+        "mac_dmg_arm64": "macOS 独立应用 Apple Silicon (arm64 DMG)",
+        "mac_dmg_x86_64": "macOS 独立应用 Intel (x86_64 DMG)",
+        "mac_legacy_arm64": "macOS 旧版源码安装 → 升级 Apple Silicon (arm64 DMG)",
+        "mac_legacy_x86_64": "macOS 旧版源码安装 → 升级 Intel (x86_64 DMG)",
+        "source_patch": "源码开发版 (轻量源码更新包)",
     }.get(mode, mode)
 
 
@@ -134,11 +175,19 @@ class AppUpdater:
             chosen = _find(lambda n: "Setup" in n and n.lower().endswith(".exe"))
         elif mode == "win_portable":
             chosen = _find(lambda n: "Portable" in n and n.lower().endswith(".zip"))
+        elif mode in ("mac_dmg_arm64", "mac_legacy_arm64"):
+            chosen = _find(lambda n: n.lower().endswith(".dmg") and ("arm64" in n.lower() or "universal" in n.lower()))
+            if not chosen and mode == "mac_legacy_arm64":
+                chosen = _find(lambda n: ("Source" in n or "macOS" in n) and n.lower().endswith(".zip"))
+        elif mode in ("mac_dmg_x86_64", "mac_legacy_x86_64"):
+            chosen = _find(lambda n: n.lower().endswith(".dmg") and ("x86_64" in n.lower() or "universal" in n.lower()))
+            if not chosen and mode == "mac_legacy_x86_64":
+                chosen = _find(lambda n: ("Source" in n or "macOS" in n) and n.lower().endswith(".zip"))
         else:
-            chosen = _find(lambda n: "macOS" in n and n.lower().endswith(".zip"))
+            chosen = _find(lambda n: "Source" in n and n.lower().endswith(".zip"))
+            if not chosen:
+                chosen = _find(lambda n: "macOS" in n and n.lower().endswith(".zip"))
 
-        if not chosen and assets:
-            chosen = assets[0]
         if not chosen:
             return "", "", 0
         return (
@@ -153,6 +202,9 @@ class AppUpdater:
         names = (
             f"Type2English-Setup-v{ver}-win64.exe",
             f"Type2English-Portable-v{ver}-win64.zip",
+            f"Type2English-v{ver}-macos-arm64.dmg",
+            f"Type2English-v{ver}-macos-x86_64.dmg",
+            f"Type2English-Source-v{ver}.zip",
             f"Type2English-v{ver}-macOS.zip",
         )
         return [
@@ -304,13 +356,19 @@ class AppUpdater:
                     continue
 
                 with open(part_path, "rb") as fh:
-                    magic = fh.read(4)
+                    magic = fh.read(16)
                 lower_name = info.asset_name.lower()
                 if lower_name.endswith(".exe") and not magic.startswith(b"MZ"):
                     last_err = "安装包头校验失败（非有效 EXE）"
                     continue
-                if lower_name.endswith(".zip") and magic != b"PK\x03\x04":
+                if lower_name.endswith(".zip") and not magic.startswith(b"PK\x03\x04"):
                     last_err = "压缩包头校验失败（非有效 ZIP）"
+                    continue
+                if lower_name.endswith(".dmg") and (
+                    size_got < 1024 * 1024
+                    or magic.lstrip().lower().startswith((b"<!doctype", b"<html", b"<?xml"))
+                ):
+                    last_err = "镜像校验失败（非有效 DMG 文件）"
                     continue
 
                 if target_path.exists():
@@ -352,6 +410,27 @@ class AppUpdater:
             return False, "找不到已下载的更新文件。"
 
         mode = info.install_mode
+        if mode.startswith("mac_dmg") or staged_path.suffix.lower() == ".dmg":
+            # Never mutate files inside a signed macOS .app bundle; mount full signed DMG and let user drag-replace.
+            try:
+                dl_dir = Path.home() / "Downloads"
+                final_dmg = staged_path
+                if dl_dir.is_dir():
+                    dst_dmg = dl_dir / staged_path.name
+                    try:
+                        shutil.copy2(staged_path, dst_dmg)
+                        final_dmg = dst_dmg
+                    except Exception:
+                        pass
+                subprocess.Popen(["/usr/bin/open", str(final_dmg)])
+                subprocess.Popen(["/usr/bin/open", "/Applications"])
+                return (
+                    True,
+                    "已打开新版 DMG 安装镜像与「应用程序」文件夹：请将 敲敲英语 Type2English.app 拖入 Applications 覆盖升级（个人设置与历史记录自动保留），旧版本即将退出...",
+                )
+            except Exception as exc:
+                return False, f"打开 macOS DMG 更新镜像失败：{exc}"
+
         if mode == "win_setup":
             try:
                 creation = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
@@ -408,7 +487,9 @@ if (Test-Path "{target_exe}") {{
         try:
             extract_dir = self.updates_dir / "extracted_src"
             self._safe_extract_zip(staged_path, extract_dir)
-            src_root = extract_dir / "Type2English-macOS"
+            src_root = extract_dir / "Type2English-Source"
+            if not (src_root / "main.py").exists():
+                src_root = extract_dir / "Type2English-macOS"
             if not (src_root / "main.py").exists():
                 found = list(extract_dir.rglob("main.py"))
                 if not found:

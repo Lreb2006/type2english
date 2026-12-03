@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import platform
 import random
 import sys
 from typing import Optional
@@ -59,26 +60,37 @@ if IS_WIN:
         ]
 
 
+def _mac_uses_stret_for_rect(machine: str = "") -> bool:
+    """On x86_64 macOS, returning CGRect (32 bytes > 16B) requires objc_msgSend_stret; arm64 uses objc_msgSend."""
+    arch = (machine or platform.machine() or "").strip().lower()
+    return arch in ("x86_64", "amd64", "i386")
+
+
 def _mac_configure_floating_glass(ns_view_ptr: int, add_vibrancy: bool = True) -> None:
-    """Configure macOS NSWindow / NSVisualEffectView via pure ctypes Objective-C runtime."""
+    """Configure macOS NSWindow / NSPanel / NSVisualEffectView safely via ctypes Objective-C runtime."""
     if not IS_MAC or not ns_view_ptr:
         return
     try:
         objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
         objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
         objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
 
-        msg_id = objc.objc_msgSend
-        msg_id.restype = ctypes.c_void_p
+        def _call(ret_t, *arg_t, use_stret: bool = False):
+            sym = getattr(objc, "objc_msgSend_stret", objc.objc_msgSend) if use_stret else objc.objc_msgSend
+            return ctypes.cast(sym, ctypes.CFUNCTYPE(ret_t, *arg_t))
 
-        msg_void_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(objc.objc_msgSend)
-        msg_void_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(objc.objc_msgSend)
-        msg_void_ulong = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(objc.objc_msgSend)
+        msg_id0 = _call(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        msg_id_ulong = _call(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)
+        msg_bool_id = _call(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        msg_ulong0 = _call(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)
+        msg_void_long = _call(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)
+        msg_void_bool = _call(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)
+        msg_void_ulong = _call(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)
 
         sel_window = objc.sel_registerName(b"window")
-        ns_win = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
-            ctypes.c_void_p(ns_view_ptr), sel_window
-        )
+        ns_win = msg_id0(ctypes.c_void_p(ns_view_ptr), sel_window)
         if not ns_win:
             return
 
@@ -89,50 +101,60 @@ def _mac_configure_floating_glass(ns_view_ptr: int, add_vibrancy: bool = True) -
         msg_void_ulong(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), 1 | 16 | 256)
         msg_void_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), True)
 
+        # Ensure clicks on the floating card do not steal keyboard focus if window is NSPanel
+        cls_panel = objc.objc_getClass(b"NSPanel")
+        if cls_panel and msg_bool_id(ns_win, objc.sel_registerName(b"isKindOfClass:"), cls_panel):
+            cur_mask = int(msg_ulong0(ns_win, objc.sel_registerName(b"styleMask")))
+            msg_void_ulong(ns_win, objc.sel_registerName(b"setStyleMask:"), cur_mask | (1 << 7))
+            msg_void_bool(ns_win, objc.sel_registerName(b"setBecomesKeyOnlyIfNeeded:"), True)
+            msg_void_bool(ns_win, objc.sel_registerName(b"setFloatingPanel:"), True)
+
         if add_vibrancy:
-            # Configure light vibrancy background blending if NSVisualEffectView class exists
             cls_vev = objc.objc_getClass(b"NSVisualEffectView")
             if cls_vev:
-                sel_subviews = objc.sel_registerName(b"subviews")
-                arr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
-                    ctypes.c_void_p(ns_view_ptr), sel_subviews
-                )
-                cnt = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
-                    arr, objc.sel_registerName(b"count")
-                ) if arr else 0
+                arr = msg_id0(ctypes.c_void_p(ns_view_ptr), objc.sel_registerName(b"subviews"))
+                cnt = int(msg_ulong0(arr, objc.sel_registerName(b"count"))) if arr else 0
                 already = False
-                for idx in range(int(cnt)):
-                    sub = ctypes.CFUNCTYPE(
-                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
-                    )(objc.objc_msgSend)(arr, objc.sel_registerName(b"objectAtIndex:"), idx)
-                    is_vev = ctypes.CFUNCTYPE(
-                        ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
-                    )(objc.objc_msgSend)(sub, objc.sel_registerName(b"isKindOfClass:"), cls_vev)
-                    if is_vev:
+                sel_obj_at = objc.sel_registerName(b"objectAtIndex:")
+                sel_is_kind = objc.sel_registerName(b"isKindOfClass:")
+                for idx in range(cnt):
+                    sub = msg_id_ulong(arr, sel_obj_at, idx)
+                    if sub and msg_bool_id(sub, sel_is_kind, cls_vev):
                         already = True
                         break
                 if not already:
                     class CGRect(ctypes.Structure):
-                        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("w", ctypes.c_double), ("h", ctypes.c_double)]
+                        _fields_ = [
+                            ("x", ctypes.c_double),
+                            ("y", ctypes.c_double),
+                            ("w", ctypes.c_double),
+                            ("h", ctypes.c_double),
+                        ]
 
-                    bounds = ctypes.CFUNCTYPE(CGRect, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
-                        ctypes.c_void_p(ns_view_ptr), objc.sel_registerName(b"bounds")
-                    )
-                    alloc_vev = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(objc.objc_msgSend)(
-                        cls_vev, objc.sel_registerName(b"alloc")
-                    )
-                    vev = ctypes.CFUNCTYPE(
-                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, CGRect
-                    )(objc.objc_msgSend)(alloc_vev, objc.sel_registerName(b"initWithFrame:"), bounds)
+                    sel_bounds = objc.sel_registerName(b"bounds")
+                    if _mac_uses_stret_for_rect() and hasattr(objc, "objc_msgSend_stret"):
+                        bounds = CGRect()
+                        fn_stret = _call(
+                            None, ctypes.POINTER(CGRect), ctypes.c_void_p, ctypes.c_void_p, use_stret=True
+                        )
+                        fn_stret(ctypes.byref(bounds), ctypes.c_void_p(ns_view_ptr), sel_bounds)
+                    else:
+                        fn_rect = _call(CGRect, ctypes.c_void_p, ctypes.c_void_p)
+                        bounds = fn_rect(ctypes.c_void_p(ns_view_ptr), sel_bounds)
+
+                    alloc_vev = msg_id0(cls_vev, objc.sel_registerName(b"alloc"))
+                    fn_init = _call(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, CGRect)
+                    vev = fn_init(alloc_vev, objc.sel_registerName(b"initWithFrame:"), bounds)
                     if vev:
-                        # Material 12 = HUDWindow/Popover light-ish frost; State 1 = Active; Blending 0 = BehindWindow
+                        # Material 12 = HUD/Popover light frost; State 1 = Active; Blending 0 = BehindWindow
                         msg_void_long(vev, objc.sel_registerName(b"setMaterial:"), 12)
                         msg_void_long(vev, objc.sel_registerName(b"setState:"), 1)
                         msg_void_long(vev, objc.sel_registerName(b"setBlendingMode:"), 0)
                         msg_void_ulong(vev, objc.sel_registerName(b"setAutoresizingMask:"), 2 | 16)
-                        ctypes.CFUNCTYPE(
+                        fn_add = _call(
                             None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p
-                        )(objc.objc_msgSend)(
+                        )
+                        fn_add(
                             ctypes.c_void_p(ns_view_ptr),
                             objc.sel_registerName(b"addSubview:positioned:relativeTo:"),
                             vev,

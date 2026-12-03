@@ -10,21 +10,18 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import httpx
-import nltk
 
-from core.config import BUNDLE_DIR, DATA_DIR
+from core.config import BUNDLE_DIR, DATA_DIR, EXE_DIR
 
 BUNDLED_NLTK_DIR = BUNDLE_DIR / "nltk_data"
+MAC_RESOURCES_NLTK_DIR = EXE_DIR.parent / "Resources" / "nltk_data"
 NLTK_DATA_DIR = DATA_DIR / "nltk_data"
+_CANDIDATE_NLTK_DIRS = [NLTK_DATA_DIR, BUNDLED_NLTK_DIR, MAC_RESOURCES_NLTK_DIR]
 TAGGER_REL_PATH = Path("taggers") / "averaged_perceptron_tagger_eng"
 TAGGER_ZIP_URL = (
     "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/"
     "taggers/averaged_perceptron_tagger_eng.zip"
 )
-
-for _np in (str(NLTK_DATA_DIR), str(BUNDLED_NLTK_DIR)):
-    if _np not in nltk.data.path:
-        nltk.data.path.insert(0, _np)
 
 ROLE_COLORS: Dict[str, Dict[str, str]] = {
     "S": {"zh": "主语", "badge": "主", "text": "#1D4ED8", "badge_bg": "#DBEAFE", "badge_fg": "#1E40AF"},
@@ -300,7 +297,7 @@ class GrammarAnalysis:
 
 
 def _has_tagger() -> bool:
-    return (BUNDLED_NLTK_DIR / TAGGER_REL_PATH).exists() or (NLTK_DATA_DIR / TAGGER_REL_PATH).exists()
+    return any((d / TAGGER_REL_PATH).exists() for d in _CANDIDATE_NLTK_DIRS)
 
 
 def _ensure_tagger_downloaded_sync() -> bool:
@@ -345,7 +342,13 @@ def _get_tagger():
         if not _has_tagger():
             return None
         try:
+            import nltk.data
             from nltk.tag.perceptron import PerceptronTagger
+
+            for np_dir in reversed(_CANDIDATE_NLTK_DIRS):
+                np_str = str(np_dir)
+                if np_dir.exists() and np_str not in nltk.data.path:
+                    nltk.data.path.insert(0, np_str)
 
             _TAGGER_INSTANCE = PerceptronTagger(lang="eng")
             return _TAGGER_INSTANCE

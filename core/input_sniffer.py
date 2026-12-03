@@ -41,6 +41,8 @@ if IS_WIN:
 
     WM_GETTEXT = 0x000D
     WM_GETTEXTLENGTH = 0x000E
+    WM_GETOBJECT = 0x003D
+    OBJID_CLIENT = -4
     SMTO_ABORTIFHUNG = 0x0002
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -163,6 +165,83 @@ def matches_win_hotkey(spec: str, ctrl: bool, alt: bool, shift: bool, win: bool,
     if vk != target_vk:
         return False
     return ctrl == need_ctrl and alt == need_alt and shift == need_shift
+
+
+MAC_KEYCODES = {
+    "A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9,
+    "B": 11, "Q": 12, "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "O": 31, "U": 32,
+    "I": 34, "P": 35, "L": 37, "J": 38, "K": 40, "N": 45, "M": 46, "SPACE": 49,
+    "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97,
+    "F7": 98, "F8": 100, "F9": 101, "F10": 109, "F11": 103, "F12": 111,
+}
+
+
+def parse_mac_hotkey(spec: str) -> Optional[Tuple[bool, bool, bool, int]]:
+    """Parse a hotkey string into (need_ctrl, need_opt, need_shift, mac_keycode)."""
+    clean = (spec or "").strip()
+    if not clean or clean == "禁用":
+        return None
+    parts = [p.strip().upper() for p in clean.split("+") if p.strip()]
+    if not parts:
+        return None
+    need_ctrl = False
+    need_opt = False
+    need_shift = False
+    code = -1
+    for p in parts:
+        if p in ("CTRL", "CONTROL"):
+            need_ctrl = True
+        elif p in ("ALT", "OPTION"):
+            need_opt = True
+        elif p == "SHIFT":
+            need_shift = True
+        elif p in MAC_KEYCODES:
+            code = MAC_KEYCODES[p]
+    if code < 0:
+        return None
+    return need_ctrl, need_opt, need_shift, code
+
+
+def matches_mac_hotkey(spec: str, ctrl: bool, opt: bool, shift: bool, cmd: bool, keycode: int) -> bool:
+    """Check whether macOS key states match the configured commit hotkey."""
+    if cmd:
+        return False
+    parsed = parse_mac_hotkey(spec)
+    if not parsed:
+        return False
+    need_ctrl, need_opt, need_shift, target_code = parsed
+    if keycode != target_code:
+        return False
+    return ctrl == need_ctrl and opt == need_opt and shift == need_shift
+
+
+def is_process_ignored(proc_name: str, ignored_list: List[str], app_title: str = "") -> bool:
+    """Match process/app names across Windows (.exe) and macOS (.app / localized title)."""
+    def _norm(s: str) -> str:
+        low = (s or "").strip().lower()
+        for suf in (".exe", ".app"):
+            if low.endswith(suf):
+                low = low[: -len(suf)]
+        return low
+
+    candidates = {_norm(proc_name), _norm(app_title)}
+    candidates.discard("")
+    if not candidates:
+        return False
+
+    ignored_norms = {_norm(item) for item in (ignored_list or []) if _norm(item)}
+    if IS_MAC:
+        ignored_norms.update({"keychain access", "钥匙串访问", "securityagent"})
+    return any(c in ignored_norms for c in candidates)
+
+
+def is_mac_ax_password_field(role: str, subrole: str, secure_event_input: bool = False) -> bool:
+    """Detect password/secure inputs via Carbon SecureEventInput or AXRole / AXSubrole."""
+    if secure_event_input:
+        return True
+    role_low = (role or "").strip().lower()
+    sub_low = (subrole or "").strip().lower()
+    return ("secure" in role_low) or (sub_low == "axsecuretextfield") or ("secure" in sub_low)
 COMMENT_PREFIX_RE = re.compile(r"^\s*(?://+|#+|--+|/\*+|\*+|<!--)\s*")
 URL_OR_PATH_RE = re.compile(
     r"^(?:https?://|ftp://|file://|[a-zA-Z]:\\|\\\\|/[a-zA-Z0-9._-]+/)", re.IGNORECASE
@@ -195,6 +274,9 @@ _UI_PLACEHOLDERS = {
 }
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+
+
 def _is_ui_placeholder(text: str) -> bool:
     if not text:
         return False
@@ -203,9 +285,99 @@ def _is_ui_placeholder(text: str) -> bool:
 
 
 def _sanitize_box_text(txt: Optional[str]) -> Optional[str]:
-    if txt is not None and not ZH_RE.search(txt) and _is_ui_placeholder(txt):
+    if txt is None:
+        return None
+    cleaned = _ZERO_WIDTH_RE.sub("", txt)
+    if not ZH_RE.search(cleaned) and _is_ui_placeholder(cleaned):
         return ""
-    return txt
+    return cleaned
+
+
+def _extract_text_from_text_pattern(
+    tp,
+    tp2=None,
+    has_value_pattern: bool = False,
+    *,
+    unit_paragraph: Optional[int] = None,
+    unit_line: Optional[int] = None,
+    unit_char: Optional[int] = None,
+    endpoint_start: Optional[int] = None,
+) -> Optional[str]:
+    """
+    Extract text from a UIA TextPattern/TextPattern2 control.
+    Supports both short chat boxes (DocumentRange) and long Electron/Protyle documents
+    (Paragraph -> Line -> backward Caret window).
+    """
+    if not tp:
+        return None
+
+    if unit_paragraph is None:
+        unit_paragraph = auto.TextUnit.Paragraph if IS_WIN else 3
+    if unit_line is None:
+        unit_line = auto.TextUnit.Line if IS_WIN else 2
+    if unit_char is None:
+        unit_char = auto.TextUnit.Character if IS_WIN else 0
+    if endpoint_start is None:
+        endpoint_start = getattr(getattr(auto, "TextPatternRangeEndpoint", None), "Start", 0) if IS_WIN else 0
+
+    try:
+        doc_range = tp.DocumentRange
+        if doc_range:
+            doc_text = doc_range.GetText(2000)
+            if doc_text is not None:
+                doc_text = _ZERO_WIDTH_RE.sub("", doc_text)
+                if len(doc_text) <= 1800:
+                    cleaned_doc = doc_text.rstrip("\r\n")
+                    if cleaned_doc or not has_value_pattern:
+                        return cleaned_doc
+    except Exception:
+        pass
+
+    sel_rng = None
+    try:
+        sels = tp.GetSelection()
+        if sels and len(sels) > 0:
+            sel_rng = sels[0]
+    except Exception:
+        sel_rng = None
+
+    if sel_rng is None and tp2 is not None:
+        try:
+            caret_res = tp2.GetCaretRange()
+            if isinstance(caret_res, (tuple, list)) and len(caret_res) >= 2:
+                sel_rng = caret_res[1]
+            elif caret_res is not None:
+                sel_rng = caret_res
+        except Exception:
+            sel_rng = None
+
+    if sel_rng is None:
+        return None
+
+    for unit in (unit_paragraph, unit_line):
+        try:
+            rng = sel_rng.Clone()
+            rng.ExpandToEnclosingUnit(unit)
+            txt = rng.GetText(900)
+            if txt is not None:
+                cleaned = _ZERO_WIDTH_RE.sub("", txt).rstrip("\r\n")
+                if 0 < len(cleaned) <= 800:
+                    return cleaned
+        except Exception:
+            pass
+
+    try:
+        rng = sel_rng.Clone()
+        rng.MoveEndpointByUnit(endpoint_start, unit_char, -200)
+        txt = rng.GetText(400)
+        if txt is not None:
+            cleaned = _ZERO_WIDTH_RE.sub("", txt).rstrip("\r\n")
+            if cleaned:
+                return cleaned
+    except Exception:
+        pass
+
+    return None
 
 
 def get_hwnd_process_name(hwnd: int) -> str:
@@ -424,6 +596,8 @@ class InputSniffer:
         get_commit_mode: Optional[Callable[[], str]] = None,
         get_commit_hotkey: Optional[Callable[[], str]] = None,
         on_hotkey_commit: Optional[Callable[[], None]] = None,
+        on_permission_state: Optional[Callable[[bool, str], None]] = None,
+        on_capture_hint: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.on_live_typing = on_live_typing
         self.on_pause_translate = on_pause_translate
@@ -434,6 +608,9 @@ class InputSniffer:
         self.get_commit_mode = get_commit_mode or (lambda: "auto")
         self.get_commit_hotkey = get_commit_hotkey or (lambda: "Alt+Z")
         self.on_hotkey_commit = on_hotkey_commit
+        self.on_permission_state = on_permission_state
+        self.on_capture_hint = on_capture_hint
+        self._last_read_bare_chromium_pane = False
 
         self.paused = False
         self._own_pid = os.getpid()
@@ -543,7 +720,7 @@ class InputSniffer:
                     ):
                         self._last_was_backspace = vk == VK_BACK
                         self._last_typing_ts = now
-                        self._update_ascii_buffer(vk)
+                        self._update_ascii_buffer(vk, kb.scanCode)
                         self._sample_event.set()
                 elif is_up and not self._ctrl_down and not self._alt_down:
                     if vk in (VK_SPACE, VK_PROCESSKEY, VK_PACKET) or (0x30 <= vk <= 0x39):
@@ -572,9 +749,17 @@ class InputSniffer:
         finally:
             user32.UnhookWindowsHookEx(hhook)
 
-    def _update_ascii_buffer(self, vk: int) -> None:
+    def _update_ascii_buffer(self, vk: int, scan_code: int = 0) -> None:
         with self._ascii_lock:
-            if vk in (VK_PROCESSKEY, VK_PACKET):
+            if vk == VK_PROCESSKEY:
+                return
+            if vk == VK_PACKET:
+                if 0x20 <= scan_code <= 0xFFFF and not (0xD800 <= scan_code <= 0xDFFF):
+                    ch = chr(scan_code)
+                    if ch.isprintable():
+                        self._ascii_fallback_buf += ch
+                if len(self._ascii_fallback_buf) > 400:
+                    self._ascii_fallback_buf = self._ascii_fallback_buf[-400:]
                 return
             if vk == VK_BACK:
                 self._ascii_fallback_buf = self._ascii_fallback_buf[:-1]
@@ -604,7 +789,7 @@ class InputSniffer:
         return buf.value
 
     def _wake_chromium_accessibility(self, hwnd: int) -> None:
-        """Chromium/Electron windows lazily enable UIA only after IAccessible is touched."""
+        """Chromium/Electron windows lazily enable UIA only after WM_GETOBJECT/IAccessible is poked."""
         if not IS_WIN or not hwnd or hwnd in self._woken_hwnds:
             return
         cls = self._get_window_class(hwnd)
@@ -613,17 +798,36 @@ class InputSniffer:
         self._woken_hwnds.append(hwnd)
         if len(self._woken_hwnds) > 32:
             self._woken_hwnds.pop(0)
-        try:
-            ctrl = auto.ControlFromHandle(hwnd)
-            if ctrl:
-                ctrl.GetLegacyIAccessiblePattern()
-            child = user32.FindWindowExW(hwnd, None, "Chrome_RenderWidgetHostHWND", None)
-            if child:
-                c_ctrl = auto.ControlFromHandle(child)
-                if c_ctrl:
-                    c_ctrl.GetLegacyIAccessiblePattern()
-        except Exception:
-            pass
+
+        targets = [hwnd]
+        direct_child = user32.FindWindowExW(hwnd, None, "Chrome_RenderWidgetHostHWND", None)
+        if direct_child:
+            targets.append(direct_child)
+        else:
+            sub = user32.FindWindowExW(hwnd, None, None, None)
+            scanned = 0
+            while sub and scanned < 12:
+                scanned += 1
+                nested = user32.FindWindowExW(sub, None, "Chrome_RenderWidgetHostHWND", None)
+                if nested:
+                    targets.append(nested)
+                    break
+                sub = user32.FindWindowExW(hwnd, sub, None, None)
+
+        res = ULONG_PTR(0)
+        for target_hwnd in targets:
+            try:
+                user32.SendMessageTimeoutW(
+                    target_hwnd, WM_GETOBJECT, 0, OBJID_CLIENT, SMTO_ABORTIFHUNG, 100, ctypes.byref(res)
+                )
+            except Exception:
+                pass
+            try:
+                ctrl = auto.ControlFromHandle(target_hwnd)
+                if ctrl:
+                    ctrl.GetLegacyIAccessiblePattern()
+            except Exception:
+                pass
 
     @staticmethod
     def _read_win32_gui_focus_text(fg_hwnd: int) -> Optional[str]:
@@ -658,6 +862,7 @@ class InputSniffer:
         Read full text (including multi-line chat boxes) and runtime_id from focused UI element.
         Returns (text_or_none, is_password, runtime_id).
         """
+        self._last_read_bare_chromium_pane = False
         try:
             elem = auto.GetFocusedControl()
             if not elem:
@@ -678,8 +883,10 @@ class InputSniffer:
             except Exception:
                 pass
 
+            ctrl_type = ""
             try:
-                if elem.ControlTypeName in ("WindowControl", "TitleBarControl", "PaneControl"):
+                ctrl_type = elem.ControlTypeName or ""
+                if ctrl_type in ("WindowControl", "TitleBarControl", "PaneControl"):
                     if elem.ClassName == "#32769":
                         return None, False, runtime_id
             except Exception:
@@ -696,24 +903,44 @@ class InputSniffer:
             except Exception:
                 pass
 
-            # 2. TextPattern: prefer full DocumentRange for chat boxes (<=1800 chars)
+            # 2. TextPattern / TextPattern2 (short boxes & long Electron/Protyle documents)
             try:
                 tp = elem.GetPattern(auto.PatternId.TextPattern)
-                if tp:
-                    doc_range = tp.DocumentRange
-                    if doc_range:
-                        doc_text = doc_range.GetText(2000)
-                        if doc_text is not None and len(doc_text) <= 1800:
-                            cleaned_doc = doc_text.rstrip("\r\n")
-                            if cleaned_doc or vp_val is None:
-                                return _sanitize_box_text(cleaned_doc), False, runtime_id
-                    sels = tp.GetSelection()
-                    if sels and len(sels) > 0:
-                        rng = sels[0].Clone()
-                        rng.ExpandToEnclosingUnit(auto.TextUnit.Paragraph)
-                        para_text = rng.GetText(800)
-                        if para_text is not None and para_text.rstrip("\r\n"):
-                            return _sanitize_box_text(para_text.rstrip("\r\n")), False, runtime_id
+                tp2 = None
+                try:
+                    tp2 = elem.GetPattern(auto.PatternId.TextPattern2)
+                except Exception:
+                    tp2 = None
+                extracted = _extract_text_from_text_pattern(
+                    tp, tp2=tp2, has_value_pattern=(vp_val is not None)
+                )
+                if extracted is not None:
+                    return _sanitize_box_text(extracted), False, runtime_id
+            except Exception:
+                pass
+
+            # 2b. Ancestor TextPattern fallback when Electron/Protyle focuses a leaf block node
+            try:
+                cur = elem
+                for _ in range(2):
+                    parent = cur.GetParentControl()
+                    if not parent:
+                        break
+                    p_type = getattr(parent, "ControlTypeName", "") or ""
+                    if p_type not in ("EditControl", "DocumentControl", "GroupControl", "CustomControl"):
+                        break
+                    p_tp = parent.GetPattern(auto.PatternId.TextPattern)
+                    p_tp2 = None
+                    try:
+                        p_tp2 = parent.GetPattern(auto.PatternId.TextPattern2)
+                    except Exception:
+                        p_tp2 = None
+                    extracted = _extract_text_from_text_pattern(
+                        p_tp, tp2=p_tp2, has_value_pattern=False
+                    )
+                    if extracted is not None:
+                        return _sanitize_box_text(extracted), False, runtime_id
+                    cur = parent
             except Exception:
                 pass
 
@@ -736,6 +963,9 @@ class InputSniffer:
                 if w32_txt is not None:
                     return _sanitize_box_text(w32_txt), False, runtime_id
 
+            if ctrl_type in ("WindowControl", "PaneControl"):
+                self._last_read_bare_chromium_pane = True
+
             return None, False, runtime_id
         except Exception:
             if fg_hwnd:
@@ -749,6 +979,8 @@ class InputSniffer:
 
             active_hwnd = 0
             active_rid: Tuple[int, ...] = ()
+            empty_chromium_ticks = 0
+            hinted_hwnd = 0
             sm = SentenceStateMachine(pause_delay_sec=self.get_pause_delay_sec())
 
             while not self._stop_event.is_set():
@@ -786,7 +1018,8 @@ class InputSniffer:
                     continue
 
                 exe_name = get_hwnd_process_name(hwnd)
-                if exe_name and exe_name in [p.lower() for p in self.get_ignored_processes()]:
+                if is_process_ignored(exe_name, self.get_ignored_processes()):
+                    empty_chromium_ticks = 0
                     sm.reset_for_new_window(None)
                     with self._ascii_lock:
                         self._ascii_fallback_buf = ""
@@ -798,6 +1031,7 @@ class InputSniffer:
                     if commit_mode == "auto" and sm.active_sentence:
                         self.on_sentence_committed(sm.active_sentence)
                     active_hwnd = hwnd
+                    empty_chromium_ticks = 0
                     self._wake_chromium_accessibility(hwnd)
                     cur_txt, is_pwd, rid = self._read_focused_text(hwnd)
                     active_rid = rid
@@ -871,10 +1105,31 @@ class InputSniffer:
 
                 cur_txt, is_pwd, rid = self._read_focused_text(hwnd)
                 if is_pwd:
+                    empty_chromium_ticks = 0
                     sm.reset_for_new_window(None)
                     with self._ascii_lock:
                         self._ascii_fallback_buf = ""
                     continue
+
+                if cur_txt is not None and cur_txt.strip():
+                    empty_chromium_ticks = 0
+                elif (
+                    cur_txt is None
+                    and self._last_read_bare_chromium_pane
+                    and (now - self._last_typing_ts) <= 0.6
+                    and self._get_window_class(hwnd).startswith(("Chrome_WidgetWin", "CefBrowserWindow"))
+                ):
+                    empty_chromium_ticks += 1
+                    if empty_chromium_ticks == 5 and hinted_hwnd != hwnd and self.on_capture_hint:
+                        hinted_hwnd = hwnd
+                        if exe_name == "siyuan.exe":
+                            msg = "思源笔记默认关闭了辅助功能接口：请在思源「设置 → 关于 → 辅助功能支持」开启后完全重启思源"
+                        else:
+                            msg = f"{exe_name or '当前应用'} 未开启无障碍文本接口，暂无法读取输入内容"
+                        try:
+                            self.on_capture_hint(msg)
+                        except Exception:
+                            pass
 
                 # Only treat RuntimeId change as a brand-new input box if there's NO active mid-sentence
                 # AND the box didn't simply extend the existing text (Chromium changes RuntimeId on DOM edits!)
@@ -933,8 +1188,8 @@ class InputSniffer:
     # ------------------------------------------------------------------
     def _run_macos_sampler(self) -> None:
         """
-        Zero-dependency macOS typing & text reader using ApplicationServices (AXUIElement)
-        and CoreGraphics (CGEventSource). Works across browsers, WeChat, Slack, VS Code, Notes.
+        Zero-dependency macOS typing & text reader using ApplicationServices (AXUIElement),
+        CoreGraphics (CGEventSource), Carbon (IsSecureEventInputEnabled), and libproc.
         """
         try:
             app_svc = ctypes.cdll.LoadLibrary(
@@ -946,6 +1201,20 @@ class InputSniffer:
         except Exception:
             return
 
+        try:
+            libproc = ctypes.cdll.LoadLibrary("/usr/lib/libproc.dylib")
+            libproc.proc_pidpath.restype = ctypes.c_int
+            libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        except Exception:
+            libproc = None
+
+        try:
+            carbon = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon")
+            carbon.IsSecureEventInputEnabled.restype = ctypes.c_bool
+            carbon.IsSecureEventInputEnabled.argtypes = []
+        except Exception:
+            carbon = None
+
         # CoreFoundation helpers
         cf.CFStringCreateWithCString.restype = ctypes.c_void_p
         cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
@@ -954,9 +1223,22 @@ class InputSniffer:
         cf.CFStringGetLength.restype = ctypes.c_long
         cf.CFStringGetLength.argtypes = [ctypes.c_void_p]
         cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRetain.restype = ctypes.c_void_p
+        cf.CFRetain.argtypes = [ctypes.c_void_p]
+        cf.CFEqual.restype = ctypes.c_bool
+        cf.CFEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         cf.CFGetTypeID.restype = ctypes.c_ulong
         cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
         cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFDictionaryCreate.restype = ctypes.c_void_p
+        cf.CFDictionaryCreate.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_long,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
 
         kCFStringEncodingUTF8 = 0x08000100
 
@@ -980,72 +1262,154 @@ class InputSniffer:
         app_svc.AXUIElementCopyAttributeValue.argtypes = [
             ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
         ]
+        app_svc.AXUIElementGetPid.restype = ctypes.c_int32
+        app_svc.AXUIElementGetPid.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        app_svc.AXIsProcessTrusted.restype = ctypes.c_bool
+        app_svc.AXIsProcessTrusted.argtypes = []
+        try:
+            app_svc.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+            app_svc.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+        except Exception:
+            pass
         app_svc.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
         app_svc.CGEventSourceSecondsSinceLastEventType.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
         app_svc.CGEventSourceKeyState.restype = ctypes.c_bool
         app_svc.CGEventSourceKeyState.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
 
-        try:
-            app_svc.AXIsProcessTrusted.restype = ctypes.c_bool
-            if not app_svc.AXIsProcessTrusted():
-                # Prompt macOS Accessibility sheet once if not yet granted
-                pass
-        except Exception:
-            pass
+        def _prompt_accessibility_once() -> bool:
+            try:
+                key_prompt = _cfstr("AXTrustedCheckOptionPrompt")
+                val_true = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue")
+                keys = (ctypes.c_void_p * 1)(key_prompt)
+                vals = (ctypes.c_void_p * 1)(val_true)
+                kpt = ctypes.c_void_p.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")
+                vpt = ctypes.c_void_p.in_dll(cf, "kCFTypeDictionaryValueCallBacks")
+                opts = cf.CFDictionaryCreate(None, keys, vals, 1, ctypes.byref(kpt), ctypes.byref(vpt))
+                trusted = bool(app_svc.AXIsProcessTrustedWithOptions(opts))
+                if opts:
+                    cf.CFRelease(opts)
+                if key_prompt:
+                    cf.CFRelease(key_prompt)
+                return trusted
+            except Exception:
+                try:
+                    return bool(app_svc.AXIsProcessTrusted())
+                except Exception:
+                    return True
 
         sys_wide = app_svc.AXUIElementCreateSystemWide()
+        kAXFocusedApp = _cfstr("AXFocusedApplication")
         kAXFocused = _cfstr("AXFocusedUIElement")
         kAXValue = _cfstr("AXValue")
         kAXRole = _cfstr("AXRole")
+        kAXSubrole = _cfstr("AXSubrole")
+        kAXTitle = _cfstr("AXTitle")
 
-        # macOS virtual keycodes
-        MAC_KEYCODES = {"Z": 6, "Q": 12, "X": 7, "SPACE": 49, "F8": 100, "F9": 101}
         VK_RET = 36
         VK_DEL = 51
         VK_SHIFT_L, VK_SHIFT_R = 56, 60
         VK_OPT_L, VK_OPT_R = 58, 61
-        VK_CTRL_L = 59
+        VK_CTRL_L, VK_CTRL_R = 59, 62
         VK_CMD_L, VK_CMD_R = 55, 54
 
         def _hotkey_down() -> bool:
-            hk = (self.get_commit_hotkey() or "").strip().upper()
-            if not hk or hk == "禁用":
+            hk = self.get_commit_hotkey()
+            parsed = parse_mac_hotkey(hk)
+            if not parsed:
                 return False
-            parts = [p.strip() for p in hk.split("+") if p.strip()]
-            opt_req = "ALT" in parts or "OPTION" in parts
-            ctrl_req = "CTRL" in parts or "CONTROL" in parts
-            shift_req = "SHIFT" in parts
-            key_name = parts[-1] if parts else ""
-            code = MAC_KEYCODES.get(key_name)
-            if code is None:
+            _, _, _, target_code = parsed
+            if not app_svc.CGEventSourceKeyState(1, target_code):
                 return False
-            if opt_req and not (app_svc.CGEventSourceKeyState(1, VK_OPT_L) or app_svc.CGEventSourceKeyState(1, VK_OPT_R)):
-                return False
-            if ctrl_req and not (app_svc.CGEventSourceKeyState(1, VK_CTRL_L) or app_svc.CGEventSourceKeyState(1, VK_CMD_L) or app_svc.CGEventSourceKeyState(1, VK_CMD_R)):
-                return False
-            if shift_req and not (app_svc.CGEventSourceKeyState(1, VK_SHIFT_L) or app_svc.CGEventSourceKeyState(1, VK_SHIFT_R)):
-                return False
-            return bool(app_svc.CGEventSourceKeyState(1, code))
+            ctrl = bool(app_svc.CGEventSourceKeyState(1, VK_CTRL_L) or app_svc.CGEventSourceKeyState(1, VK_CTRL_R))
+            opt = bool(app_svc.CGEventSourceKeyState(1, VK_OPT_L) or app_svc.CGEventSourceKeyState(1, VK_OPT_R))
+            shift = bool(app_svc.CGEventSourceKeyState(1, VK_SHIFT_L) or app_svc.CGEventSourceKeyState(1, VK_SHIFT_R))
+            cmd = bool(app_svc.CGEventSourceKeyState(1, VK_CMD_L) or app_svc.CGEventSourceKeyState(1, VK_CMD_R))
+            return matches_mac_hotkey(hk, ctrl, opt, shift, cmd, target_code)
 
-        def _read_mac_focused() -> Tuple[Optional[str], bool]:
+        def _get_frontmost_app_info() -> Tuple[int, str, str]:
+            if not sys_wide or not kAXFocusedApp:
+                return 0, "", ""
+            app_ref = ctypes.c_void_p()
+            if app_svc.AXUIElementCopyAttributeValue(sys_wide, kAXFocusedApp, ctypes.byref(app_ref)) != 0 or not app_ref.value:
+                return 0, "", ""
+            try:
+                pid_c = ctypes.c_int(0)
+                app_svc.AXUIElementGetPid(app_ref, ctypes.byref(pid_c))
+                pid = int(pid_c.value)
+                title = ""
+                title_ref = ctypes.c_void_p()
+                if kAXTitle and app_svc.AXUIElementCopyAttributeValue(app_ref, kAXTitle, ctypes.byref(title_ref)) == 0 and title_ref.value:
+                    title = _to_py_str(title_ref) or ""
+                    cf.CFRelease(title_ref)
+                exe_name = ""
+                if libproc and pid > 0:
+                    pbuf = ctypes.create_string_buffer(4096)
+                    plen = libproc.proc_pidpath(pid, pbuf, 4096)
+                    if plen > 0:
+                        exe_path = pbuf.value.decode("utf-8", errors="ignore")
+                        exe_name = os.path.basename(exe_path).lower()
+                return pid, exe_name, title
+            finally:
+                cf.CFRelease(app_ref)
+
+        active_foc_ref = ctypes.c_void_p()
+
+        def _read_mac_focused() -> Tuple[Optional[str], bool, bool]:
+            """Returns (text_or_none, is_password, focus_element_changed_while_idle)."""
+            nonlocal active_foc_ref
             if not sys_wide:
-                return None, False
+                return None, False, False
+
+            secure_input = False
+            if carbon:
+                try:
+                    secure_input = bool(carbon.IsSecureEventInputEnabled())
+                except Exception:
+                    secure_input = False
+            if secure_input:
+                return None, True, False
+
             foc = ctypes.c_void_p()
             if app_svc.AXUIElementCopyAttributeValue(sys_wide, kAXFocused, ctypes.byref(foc)) != 0 or not foc.value:
-                return None, False
+                return None, False, False
             try:
+                role_s = ""
                 role_ref = ctypes.c_void_p()
-                if app_svc.AXUIElementCopyAttributeValue(foc, kAXRole, ctypes.byref(role_ref)) == 0 and role_ref.value:
+                if kAXRole and app_svc.AXUIElementCopyAttributeValue(foc, kAXRole, ctypes.byref(role_ref)) == 0 and role_ref.value:
                     role_s = _to_py_str(role_ref) or ""
                     cf.CFRelease(role_ref)
-                    if "Secure" in role_s:
-                        return None, True
+
+                subrole_s = ""
+                sub_ref = ctypes.c_void_p()
+                if kAXSubrole and app_svc.AXUIElementCopyAttributeValue(foc, kAXSubrole, ctypes.byref(sub_ref)) == 0 and sub_ref.value:
+                    subrole_s = _to_py_str(sub_ref) or ""
+                    cf.CFRelease(sub_ref)
+
+                if is_mac_ax_password_field(role_s, subrole_s, secure_input):
+                    return None, True, False
+
+                elem_changed = False
+                if active_foc_ref.value:
+                    try:
+                        elem_changed = not bool(cf.CFEqual(active_foc_ref, foc))
+                    except Exception:
+                        elem_changed = False
+                else:
+                    elem_changed = True
+
+                val_s: Optional[str] = None
                 val_ref = ctypes.c_void_p()
-                if app_svc.AXUIElementCopyAttributeValue(foc, kAXValue, ctypes.byref(val_ref)) == 0 and val_ref.value:
+                if kAXValue and app_svc.AXUIElementCopyAttributeValue(foc, kAXValue, ctypes.byref(val_ref)) == 0 and val_ref.value:
                     val_s = _to_py_str(val_ref)
                     cf.CFRelease(val_ref)
-                    return _sanitize_box_text(val_s), False
-                return None, False
+
+                if elem_changed:
+                    if active_foc_ref.value:
+                        cf.CFRelease(active_foc_ref)
+                    cf.CFRetain(foc)
+                    active_foc_ref = ctypes.c_void_p(foc.value)
+
+                return (_sanitize_box_text(val_s) if val_s is not None else None), False, elem_changed
             finally:
                 cf.CFRelease(foc)
 
@@ -1054,9 +1418,42 @@ class InputSniffer:
         prev_hk = False
         prev_raw: Optional[str] = None
         last_activity_emit = 0.0
+        last_hk_fire_ts = 0.0
+        active_pid = 0
+        last_trusted: Optional[bool] = None
+        prompted_ax = False
 
         try:
             while not self._stop_event.is_set():
+                # 1. Monitor macOS Accessibility permission & recover automatically when granted
+                try:
+                    trusted = bool(app_svc.AXIsProcessTrusted())
+                except Exception:
+                    trusted = True
+                if not trusted:
+                    if not prompted_ax:
+                        prompted_ax = True
+                        trusted = _prompt_accessibility_once()
+                    if not trusted:
+                        if last_trusted is not False:
+                            last_trusted = False
+                            if self.on_permission_state:
+                                try:
+                                    self.on_permission_state(False, "缺少 macOS「辅助功能」权限")
+                                except Exception:
+                                    pass
+                        self._stop_event.wait(timeout=1.2)
+                        continue
+                if last_trusted is False and trusted:
+                    last_trusted = True
+                    if self.on_permission_state:
+                        try:
+                            self.on_permission_state(True, "")
+                        except Exception:
+                            pass
+                elif last_trusted is None:
+                    last_trusted = True
+
                 time.sleep(0.045)
                 if self._stop_event.is_set():
                     break
@@ -1068,12 +1465,53 @@ class InputSniffer:
                 commit_mode = self.get_commit_mode()
 
                 hk_now = _hotkey_down()
-                if hk_now and not prev_hk and self.on_hotkey_commit:
-                    self.on_hotkey_commit()
+                if hk_now and not prev_hk and (now - last_hk_fire_ts) >= 0.28:
+                    last_hk_fire_ts = now
+                    if self.on_hotkey_commit:
+                        self.on_hotkey_commit()
+                    else:
+                        self.commit_manual()
                 prev_hk = hk_now
 
                 manual_now = self._manual_commit_requested
                 self._manual_commit_requested = False
+
+                front_pid, exe_name, app_title = _get_frontmost_app_info()
+                if front_pid == self._own_pid:
+                    if manual_now and sm.active_sentence:
+                        to_commit = sm.active_sentence
+                        sm.active_sentence = ""
+                        sm.last_live_emitted = ""
+                        sm.last_pause_translated = ""
+                        sm.baseline_text = sm.latest_raw_text
+                        self.on_sentence_committed(to_commit)
+                    continue
+
+                if is_process_ignored(exe_name, self.get_ignored_processes(), app_title):
+                    sm.reset_for_new_window(None)
+                    prev_raw = None
+                    active_pid = front_pid
+                    continue
+
+                cur_txt, is_pwd, elem_changed = _read_mac_focused()
+
+                if front_pid and front_pid != active_pid:
+                    if commit_mode == "auto" and sm.active_sentence:
+                        self.on_sentence_committed(sm.active_sentence)
+                    active_pid = front_pid
+                    sm.reset_for_new_window(None if is_pwd else cur_txt)
+                    prev_raw = None if is_pwd else cur_txt
+                    continue
+
+                if is_pwd:
+                    sm.reset_for_new_window(None)
+                    prev_raw = None
+                    continue
+
+                if elem_changed and not sm.active_sentence and not manual_now:
+                    sm.reset_for_new_window(cur_txt)
+                    prev_raw = cur_txt
+                    continue
 
                 ret_down = bool(app_svc.CGEventSourceKeyState(1, VK_RET))
                 shift_down = bool(app_svc.CGEventSourceKeyState(1, VK_SHIFT_L) or app_svc.CGEventSourceKeyState(1, VK_SHIFT_R))
@@ -1090,11 +1528,6 @@ class InputSniffer:
                             self.on_typing_activity()
                         except Exception:
                             pass
-
-                cur_txt, is_pwd = _read_mac_focused()
-                if is_pwd:
-                    sm.reset_for_new_window(None)
-                    continue
 
                 if manual_now or enter_edge:
                     to_commit = clean_and_validate_input(
@@ -1138,7 +1571,12 @@ class InputSniffer:
                 if commit_txt is not None:
                     self.on_sentence_committed(commit_txt)
         finally:
-            for ref in (sys_wide, kAXFocused, kAXValue, kAXRole):
+            if active_foc_ref.value:
+                try:
+                    cf.CFRelease(active_foc_ref)
+                except Exception:
+                    pass
+            for ref in (sys_wide, kAXFocusedApp, kAXFocused, kAXValue, kAXRole, kAXSubrole, kAXTitle):
                 if ref:
                     try:
                         cf.CFRelease(ref)

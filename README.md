@@ -6,17 +6,26 @@ Windows 极简亚克力白色磨砂毛玻璃实时打字翻译与语法伴侣—
 
 ---
 
-## 直接下载安装（免配置环境 · Windows / macOS）
+## 直接下载安装（Windows / macOS）
 
-前往 **[Releases 页面](https://github.com/Lreb2006/type2english/releases/latest)** 下载对应系统安装包：
+前往 **[Releases 页面](https://github.com/Lreb2006/type2english/releases/latest)** 下载对应版本的安装包：
 
-| 平台 | 推荐安装包 | 说明 |
+| 适用对象 / 平台 | 推荐安装包 | 运行方式与说明 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (推荐)** | `Type2English-Setup-v1.1.1-win64.exe` | 图形化向导一键安装，自动创建桌面快捷方式与开始菜单（支持内置卸载、开机自启与一键热更新） |
-| **Windows 绿色免安装版** | `Type2English-Portable-v1.1.1-win64.zip` | 解压即用（数据与配置保存在当前目录 `data/`，支持应用内热更新） |
-| **macOS (Apple Silicon / Intel)** | `Type2English-v1.1.1-macOS.zip` | 解压后双击运行 `双击安装_Mac.command`，自动在 `~/Applications/` 生成应用并支持热更新 |
+| **Windows 10/11 安装版（推荐）** | `Type2English-Setup-v1.2.0-win64.exe` | 内置纯净 CPython 3.12 + PySide6-Essentials（约 40.8 MiB，免装 Python，图形化向导安装，支持开机自启、内置卸载与应用内热更新） |
+| **Windows 绿色免安装版** | `Type2English-Portable-v1.2.0-win64.zip` | 解压即用（数据与配置保存在解压目录 `data/`，支持应用内热更新） |
+| **macOS 独立应用（Apple Silicon）** | `Type2English-v1.2.0-macos-arm64.dmg` | **需在 macOS M 系列构建并签名/公证后提供**：拖入「应用程序」即用，内置 Python / PySide6 / Qt 插件 / 词性标注数据，无需 Homebrew 或 pip |
+| **macOS 独立应用（Intel）** | `Type2English-v1.2.0-macos-x86_64.dmg` | **需在 macOS Intel 构建并签名/公证后提供**：适用 macOS 12+ x86_64，拖入「应用程序」即用 |
+| **开发者源码包（Windows / macOS）** | `Type2English-Source-v1.2.0.zip` | 适合开发者或自行从源码运行：需本机已安装 **Python 3.10–3.12** 且**联网安装依赖**；Mac 解压后可双击 `双击安装_Mac.command` 自动建虚拟环境启动 |
 
-> **提示**：macOS 首次使用全局输入监听时，请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 `敲敲英语` / `Python`。
+> **macOS 首次启动与版本升级说明**：
+> - 首次使用全局输入监听时，若未授权「辅助功能」，悬浮窗会直接提示并带有 **「前往开启辅助功能权限」** 按钮；在系统设置勾选后软件会自动恢复监听，无需重启。
+> - **v1.1.1 Mac 旧版用户迁移**：旧版源码方式部署在 `~/Library/Application Support/Type2English/app`。升级到独立 `.dmg` 后，程序会自动迁移原 `app/data/` 下的 `config.json` 与 `history.db` 到 `~/Library/Application Support/Type2English/data/`，不会丢失历史记录与设置。
+> - 在线翻译、在线查词与 Edge-TTS 语音朗读均需联网；本地语法拆解使用内置 `averaged_perceptron_tagger_eng` 模型可完全离线运行。
+
+### 跨平台适配与验证范围说明
+- **Windows (win64)**：已完成真实打包、纯净隔离环境启动、`--self-check`、悬浮窗、系统托盘、UIA 中文捕获、断句、在线翻译、离线词性标注、TTS 与安装/卸载全流程实测。
+- **macOS (arm64 / x86_64)**：已补齐独立 `.app`/`.dmg` 打包与 Apple Developer ID 签名/公证脚本、前台应用排除（`ignored_processes`）、`AXSubrole` 密码框与 `IsSecureEventInputEnabled` 拦截、辅助功能引导与自动恢复、`arm64`/`x86_64` Objective-C ABI 修复及 DMG 升级引导；因当前构建环境为 Windows 宿主机，macOS 真实图形桌面端与 Apple 公证流程需在 macOS 机器上运行 `scripts/build_macos_dmg.sh` 完成构建与桌面实测。
 
 ---
 
@@ -77,25 +86,40 @@ flowchart LR
 
 ---
 
-## 安装与运行
+## 源码运行与独立打包复现
 
 ### 环境要求
-- Windows 10 / Windows 11（推荐 Win11 原生亚克力磨砂）或 macOS 12+（Apple Silicon / Intel）
-- 从源码运行需 Python 3.10+；下载 Release 安装包则免配环境
+- Windows 10 / Windows 11（推荐 Win11 原生亚克力磨砂）或 macOS 12+（Apple Silicon `arm64` / Intel `x86_64`）
+- 从源码运行或执行打包构建需标准 **CPython 3.10–3.12**（推荐使用标准 Python 3.12，不要与 Anaconda 全局环境混用）
 
-### 1. 安装依赖
+### 1. 源码运行
 
 ```bash
 pip install -r requirements.txt
-```
-
-### 2. 启动程序
-
-```bash
 python main.py
 ```
 
-或直接双击项目根目录的 `启动敲敲英语.bat`。首次启动会自动在后台预热连接并准备本地 `averaged_perceptron_tagger_eng` 词性标注包。
+或直接双击 Windows 项目根目录的 `启动敲敲英语.bat`（macOS 可运行 `installer/双击安装_Mac.command`）。
+
+### 2. 复现发行版构建
+
+- **Windows 64 位**（使用纯净 CPython 3.12 x64 自动创建隔离构建环境 `.venv-release`，输出到独立 `build/win64-v1.2.0/` 与 `dist/`）：
+
+```powershell
+python scripts/build_release.py
+```
+
+- **macOS 独立应用与 DMG**（需在 macOS 终端运行；配置签名与公证环境变量时会自动执行 Developer ID 签名、Hardened Runtime、`notarytool` 公证与 `stapler` 装订）：
+
+```bash
+# 未设置证书时将生成标记为 UNSIGNED 的本地测试版 DMG
+bash scripts/build_macos_dmg.sh
+
+# 公开分发（签名 + 公证 + stapler + spctl 校验）：
+export APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export APPLE_KEYCHAIN_PROFILE="notarytool-profile"
+bash scripts/build_macos_dmg.sh
+```
 
 ---
 
@@ -110,3 +134,8 @@ python main.py
 | 拖至屏幕左 / 右 / 上边缘 | 松手吸附边缘，鼠标移开自动收起、移入滑出 |
 | 顶栏图钉按钮 | 切换「置顶常驻」（开启后不自动收起） |
 | 右键角落小图标 | 展开翻译窗 / 贴边半隐藏 / 暂停监听 / 打开设置 / 退出 |
+
+### 常见问题：在思源笔记（SiYuan）等 Electron 应用中只显示「正在输入」但看不到句子
+
+- 思源笔记默认以 `--disable-renderer-accessibility` 关闭 Chromium 辅助功能树，导致外部工具只能感知键盘按键，无法读取编辑器文字。
+- **开启方法**：在思源笔记中打开 **设置 → 关于 → 开启「辅助功能支持」**，然后**完全退出并重新启动思源笔记**即可正常捕获并翻译输入内容（v1.2.0 起在检测到该情况时也会主动弹出该引导提示）。

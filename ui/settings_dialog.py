@@ -3,8 +3,8 @@ from __future__ import annotations
 import sys
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -521,7 +521,15 @@ class SettingsDialog(QDialog):
             self.lbl_update_status.setStyleSheet("color: #1D4ED8; font-size: 12px; font-weight: 600;")
             size_mb = f" ({info.asset_size / (1024 * 1024):.1f} MB)" if info.asset_size > 0 else ""
             self.lbl_update_status.setText(f"发现新版本 v{info.latest_version}{size_mb}")
-            self.btn_apply_update.setText(f"热更新至 v{info.latest_version}")
+            if info.asset_url:
+                btn_lbl = (
+                    f"下载新版 DMG (v{info.latest_version})"
+                    if info.install_mode.startswith(("mac_dmg", "mac_legacy"))
+                    else f"热更新至 v{info.latest_version}"
+                )
+            else:
+                btn_lbl = "前往 GitHub 下载新版"
+            self.btn_apply_update.setText(btn_lbl)
             self.btn_apply_update.setEnabled(True)
             self.btn_apply_update.show()
             combined = (
@@ -539,6 +547,9 @@ class SettingsDialog(QDialog):
 
     def _on_hot_update_clicked(self) -> None:
         if not self._pending_update_info:
+            return
+        if not self._pending_update_info.asset_url:
+            QDesktopServices.openUrl(QUrl(self._pending_update_info.html_url or GITHUB_RELEASES_URL))
             return
         self.btn_check_update.setEnabled(False)
         self.btn_apply_update.setEnabled(False)
@@ -657,7 +668,12 @@ class UpdateNotifyDialog(QDialog):
         self.btn_later.clicked.connect(self.reject)
         btns.addWidget(self.btn_later)
 
-        self.btn_update = QPushButton("立即热更新并重启")
+        action_lbl = (
+            "下载新版 DMG 并安装"
+            if info.install_mode.startswith(("mac_dmg", "mac_legacy")) and info.asset_url
+            else ("立即热更新并重启" if info.asset_url else "前往 GitHub 下载新版")
+        )
+        self.btn_update = QPushButton(action_lbl)
         self.btn_update.setObjectName("PrimaryBtn")
         self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_update.clicked.connect(self._on_update)
@@ -669,6 +685,9 @@ class UpdateNotifyDialog(QDialog):
         self.reject()
 
     def _on_update(self) -> None:
+        if not self.info.asset_url:
+            QDesktopServices.openUrl(QUrl(self.info.html_url or GITHUB_RELEASES_URL))
+            return
         self.btn_skip.setEnabled(False)
         self.btn_later.setEnabled(False)
         self.btn_update.setEnabled(False)
