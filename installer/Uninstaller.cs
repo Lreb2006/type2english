@@ -101,7 +101,7 @@ namespace Type2EnglishSetup
                     if (runKey != null)
                     {
                         string runVal = runKey.GetValue("Type2English") as string;
-                        string cleanRun = runVal == null ? "" : runVal.Trim().Trim('"');
+                        string cleanRun = ExtractExecutablePath(runVal);
                         if (string.IsNullOrEmpty(cleanRun) || PathIsInsideDir(cleanRun, installDir))
                             runKey.DeleteValue("Type2English", false);
                     }
@@ -142,6 +142,24 @@ namespace Type2EnglishSetup
             {
                 MessageBox.Show("敲敲英语 Type2English 已成功卸载。", "卸载完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+        }
+
+        private static string ExtractExecutablePath(string commandLine)
+        {
+            if (string.IsNullOrWhiteSpace(commandLine))
+                return "";
+            string trimmed = commandLine.Trim();
+            if (trimmed.StartsWith("\""))
+            {
+                int endQuote = trimmed.IndexOf('"', 1);
+                if (endQuote > 1)
+                    return trimmed.Substring(1, endQuote - 1).Trim();
+            }
+            int exeIdx = trimmed.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx > 0)
+                return trimmed.Substring(0, exeIdx + 4).Trim();
+            int firstSpace = trimmed.IndexOf(' ');
+            return firstSpace > 0 ? trimmed.Substring(0, firstSpace).Trim() : trimmed;
         }
 
         private static bool PathIsInsideDir(string candidatePath, string dirPath)

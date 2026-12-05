@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 EXE_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else BUNDLE_DIR
@@ -118,6 +118,7 @@ class AppConfig:
     commit_hotkey: str = "Alt+Z"
     show_grammar: bool = True
     card_docked_edge: str = ""
+    auto_start: bool = False
 
     # Updates
     auto_check_update: bool = True

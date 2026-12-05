@@ -25,6 +25,16 @@ GITHUB_WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 BUILTIN_CHANGELOG: List[Dict[str, Any]] = [
     {
+        "version": "v1.2.1",
+        "date": "2026-12-05",
+        "title": "新增跨平台开机自动启动（Windows / macOS）",
+        "items": [
+            "[新增] 支持应用内一键开启/关闭「开机自动启动」（Windows 写入当前用户启动项 HKCU\\...\\Run，macOS 生成 LaunchAgents 配置），可在「设置 → 常规设置」或系统托盘右键菜单随时切换。",
+            "[优化] 开机自启自动附带 --autostart 参数，登录桌面后静默驻留屏幕角落小图标，不弹出大浮窗打扰；源码模式优先使用 pythonw.exe 避免黑框。",
+            "[修复] 同步更新 Windows 安装向导与卸载程序，完整兼容带 --autostart 参数的自启注册表项清理。",
+        ],
+    },
+    {
         "version": "v1.2.0",
         "date": "2026-12-02",
         "title": "瘦身纯净构建（移除 Anaconda 依赖）与 macOS 全流程适配",

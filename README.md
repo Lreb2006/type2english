@@ -12,11 +12,11 @@ Windows 极简亚克力白色磨砂毛玻璃实时打字翻译与语法伴侣—
 
 | 适用对象 / 平台 | 推荐安装包 | 运行方式与说明 |
 | :--- | :--- | :--- |
-| **Windows 10/11 安装版（推荐）** | `Type2English-Setup-v1.2.0-win64.exe` | 内置纯净 CPython 3.12 + PySide6-Essentials（约 40.8 MiB，免装 Python，图形化向导安装，支持开机自启、内置卸载与应用内热更新） |
-| **Windows 绿色免安装版** | `Type2English-Portable-v1.2.0-win64.zip` | 解压即用（数据与配置保存在解压目录 `data/`，支持应用内热更新） |
-| **macOS 独立应用（Apple Silicon）** | `Type2English-v1.2.0-macos-arm64.dmg` | **需在 macOS M 系列构建并签名/公证后提供**：拖入「应用程序」即用，内置 Python / PySide6 / Qt 插件 / 词性标注数据，无需 Homebrew 或 pip |
-| **macOS 独立应用（Intel）** | `Type2English-v1.2.0-macos-x86_64.dmg` | **需在 macOS Intel 构建并签名/公证后提供**：适用 macOS 12+ x86_64，拖入「应用程序」即用 |
-| **开发者源码包（Windows / macOS）** | `Type2English-Source-v1.2.0.zip` | 适合开发者或自行从源码运行：需本机已安装 **Python 3.10–3.12** 且**联网安装依赖**；Mac 解压后可双击 `双击安装_Mac.command` 自动建虚拟环境启动 |
+| **Windows 10/11 安装版（推荐）** | `Type2English-Setup-v1.2.1-win64.exe` | 内置纯净 CPython 3.12 + PySide6-Essentials（约 40.8 MiB，免装 Python，图形化向导安装，支持开机自启、内置卸载与应用内热更新） |
+| **Windows 绿色免安装版** | `Type2English-Portable-v1.2.1-win64.zip` | 解压即用（数据与配置保存在解压目录 `data/`，支持应用内与托盘一键开关开机自启、应用内热更新） |
+| **macOS 独立应用（Apple Silicon）** | `Type2English-v1.2.1-macos-arm64.dmg` | **需在 macOS M 系列构建并签名/公证后提供**：拖入「应用程序」即用，内置 Python / PySide6 / Qt 插件 / 词性标注数据，无需 Homebrew 或 pip |
+| **macOS 独立应用（Intel）** | `Type2English-v1.2.1-macos-x86_64.dmg` | **需在 macOS Intel 构建并签名/公证后提供**：适用 macOS 12+ x86_64，拖入「应用程序」即用 |
+| **开发者源码包（Windows / macOS）** | `Type2English-Source-v1.2.1.zip` | 适合开发者或自行从源码运行：需本机已安装 **Python 3.10–3.12** 且**联网安装依赖**；Mac 解压后可双击 `双击安装_Mac.command` 自动建虚拟环境启动 |
 
 > **macOS 首次启动与版本升级说明**：
 > - 首次使用全局输入监听时，若未授权「辅助功能」，悬浮窗会直接提示并带有 **「前往开启辅助功能权限」** 按钮；在系统设置勾选后软件会自动恢复监听，无需重启。
@@ -103,7 +103,7 @@ python main.py
 
 ### 2. 复现发行版构建
 
-- **Windows 64 位**（使用纯净 CPython 3.12 x64 自动创建隔离构建环境 `.venv-release`，输出到独立 `build/win64-v1.2.0/` 与 `dist/`）：
+- **Windows 64 位**（使用纯净 CPython 3.12 x64 自动创建隔离构建环境 `.venv-release`，输出到独立 `build/win64-v1.2.1/` 与 `dist/`）：
 
 ```powershell
 python scripts/build_release.py

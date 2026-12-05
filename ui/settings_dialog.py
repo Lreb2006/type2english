@@ -23,6 +23,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from core.autostart import (
+    is_autostart_enabled,
+    is_autostart_supported,
+    set_autostart_enabled,
+)
 from core.config import API_PROVIDERS, APP_DIR, APP_VERSION, AppConfig
 from core.updater import (
     GITHUB_RELEASES_URL,
@@ -275,6 +280,13 @@ class SettingsDialog(QDialog):
         self.chk_auto_tts = QCheckBox("确认断句后自动朗读完整英文")
         self.chk_auto_tts.setChecked(self.config.auto_tts)
 
+        self.chk_auto_start = QCheckBox("开机自动启动（登录桌面后静默驻留角落）")
+        if is_autostart_supported():
+            self.chk_auto_start.setChecked(is_autostart_enabled())
+        else:
+            self.chk_auto_start.setChecked(bool(self.config.auto_start))
+            self.chk_auto_start.setEnabled(False)
+
         self.chk_grammar = QCheckBox("翻译后标记主谓宾定状补、从句与词组")
         self.chk_grammar.setChecked(self.config.show_grammar)
 
@@ -322,6 +334,7 @@ class SettingsDialog(QDialog):
         form.addRow("", self.chk_grammar)
         form.addRow("", self.chk_semi_hide)
         form.addRow("", self.chk_auto_tts)
+        form.addRow("", self.chk_auto_start)
         self.stack.addWidget(sheet)
 
         # ==============================================================
@@ -474,6 +487,14 @@ class SettingsDialog(QDialog):
         self.config.show_grammar = self.chk_grammar.isChecked()
         self.config.edge_semi_hide = self.chk_semi_hide.isChecked()
         self.config.auto_tts = self.chk_auto_tts.isChecked()
+        want_autostart = self.chk_auto_start.isChecked()
+        if is_autostart_supported():
+            ok_as, msg_as = set_autostart_enabled(want_autostart)
+            if not ok_as:
+                want_autostart = is_autostart_enabled()
+                self.chk_auto_start.setChecked(want_autostart)
+                QMessageBox.warning(self, "开机自启设置失败", msg_as)
+        self.config.auto_start = want_autostart
         self.config.auto_check_update = self.chk_auto_update.isChecked()
         self.config.anki_deck = self.edit_anki_deck.text().strip() or "敲敲英语"
         self.config.save()

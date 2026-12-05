@@ -14,6 +14,13 @@ from PySide6.QtCore import QAbstractNativeEventFilter, QByteArray, QObject, Qt, 
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from core.autostart import (
+    build_macos_plist_payload,
+    build_windows_command,
+    is_autostart_enabled,
+    is_autostart_supported,
+    set_autostart_enabled,
+)
 from core.config import APP_DIR, APP_VERSION, DATA_DIR, AppConfig
 from core.grammar_analyzer import ensure_tagger_async
 from core.history_anki import AnkiClient, HistoryStore
@@ -271,6 +278,13 @@ class Type2EnglishApp:
         self.act_pause.triggered.connect(self.toggle_pause)
         menu.addAction(self.act_pause)
 
+        self.act_autostart = QAction("开机自动启动", menu)
+        self.act_autostart.setCheckable(True)
+        self.act_autostart.setEnabled(is_autostart_supported())
+        self.act_autostart.setChecked(is_autostart_enabled() if is_autostart_supported() else False)
+        self.act_autostart.triggered.connect(self._on_tray_autostart_toggled)
+        menu.addAction(self.act_autostart)
+
         act_settings = QAction("设置...", menu)
         act_settings.triggered.connect(lambda: self.open_settings("general"))
         menu.addAction(act_settings)
@@ -322,14 +336,17 @@ class Type2EnglishApp:
             except Exception:
                 self._hotkey_conflict = True
 
-    def start(self, smoke_test: bool = False) -> None:
+    def start(self, smoke_test: bool = False, autostart: bool = False) -> None:
         self.sniffer.start()
         if not smoke_test:
             self._register_commit_hotkey()
             self.translator.warmup_async()
             ensure_tagger_async()
             self.card.set_idle_message("已就绪，开始打字将同步显示英文")
-            self.expand_card()
+            if autostart:
+                self.collapse_to_orb()
+            else:
+                self.expand_card()
             if self.config.auto_check_update:
                 QTimer.singleShot(3500, lambda: self._check_update_async(silent=True))
         else:
@@ -574,8 +591,23 @@ class Type2EnglishApp:
         self._register_commit_hotkey()
         self.card.sync_controls_from_config()
         self.card._recompute_dynamic_height()
+        if hasattr(self, "act_autostart") and is_autostart_supported():
+            self.act_autostart.blockSignals(True)
+            self.act_autostart.setChecked(is_autostart_enabled())
+            self.act_autostart.blockSignals(False)
         if self.orb.isVisible():
             self.orb.place_at(self.config.orb_x, self.config.orb_y, tuck_if_edge=True)
+
+    def _on_tray_autostart_toggled(self, checked: bool) -> None:
+        _, msg = set_autostart_enabled(checked)
+        actual = is_autostart_enabled()
+        self.act_autostart.blockSignals(True)
+        self.act_autostart.setChecked(actual)
+        self.act_autostart.blockSignals(False)
+        self.config.auto_start = actual
+        self.config.save()
+        if self.card.isVisible():
+            self.card.show_flash_status(msg)
 
     def _test_api_async(self) -> None:
         def _worker() -> None:
@@ -750,6 +782,13 @@ def _run_self_check(app: QApplication, include_online: bool = False) -> int:
     if not matches_mac_hotkey("Alt+Z", False, True, False, False, 6):
         errors.append("matches_mac_hotkey failed Option+Z")
 
+    win_cmd = build_windows_command()
+    if "--autostart" not in win_cmd:
+        errors.append(f"build_windows_command missing --autostart: {win_cmd}")
+    mac_payload = build_macos_plist_payload()
+    if not mac_payload.get("RunAtLoad") or "--autostart" not in (mac_payload.get("ProgramArguments") or []):
+        errors.append(f"build_macos_plist_payload invalid: {mac_payload}")
+
     sm = SentenceStateMachine(pause_delay_sec=0.45)
     live, _, _ = sm.update(1.0, "你好世界")
     _, _, committed = sm.update(1.2, "你好世界", manual_commit=True)
@@ -828,6 +867,7 @@ def main() -> None:
         sys.exit(_run_self_check(app, include_online=("--online" in sys.argv)))
 
     smoke_test = "--smoke-test" in sys.argv
+    autostart = "--autostart" in sys.argv
     mutex = None
     unix_lock_fh = None
 
@@ -856,7 +896,7 @@ def main() -> None:
                 sys.exit(0)
 
     controller = Type2EnglishApp(app)
-    controller.start(smoke_test=smoke_test)
+    controller.start(smoke_test=smoke_test, autostart=autostart)
 
     if smoke_test:
         QTimer.singleShot(900, controller.quit_app)
